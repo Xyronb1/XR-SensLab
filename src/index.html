@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'" />
+  <title>XR SensLab</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="gl"></canvas>
+  <canvas id="xh" width="96" height="96" class="hidden"></canvas>
+  <div id="indicator"></div>
+  <div id="hitFlash" class="hit-flash"></div>
+
+  <!-- Oyun içi HUD -->
+  <div id="hud" class="hidden">
+    <div class="hud-top">
+      <div class="hud-left">
+        <div class="hud-phase" id="hudPhase">Isınma</div>
+        <div class="hud-progress"><div id="hudProgress"></div></div>
+        <div class="hud-sub" id="hudSub">Koşu 1 / 40 · kalan ~29:00</div>
+      </div>
+      <div class="hud-center">
+        <div class="hud-scn" id="hudScenario">Statik Flick</div>
+        <div class="hud-timer" id="hudTimer">0:35</div>
+        <div class="hud-label" id="hudLabel">Sens A</div>
+      </div>
+      <div class="hud-right" id="hudStats"></div>
+    </div>
+    <div class="hud-fps" id="hudFps"></div>
+  </div>
+
+  <!-- Test sırasında kartlar -->
+  <div id="stage" class="hidden">
+    <div class="stage-card" id="stageCard"></div>
+  </div>
+
+  <!-- Menüler -->
+  <div id="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark"><span></span></div>
+        <div class="brand-text"><b>XR</b> SENSLAB</div>
+      </div>
+      <nav>
+        <button class="nav-btn active" data-view="home"><i class="ic ic-home"></i>Ana Sayfa</button>
+        <button class="nav-btn" data-view="find"><i class="ic ic-target"></i>Sens Bul</button>
+        <button class="nav-btn" data-view="train"><i class="ic ic-bolt"></i>Antrenman</button>
+        <button class="nav-btn" data-view="history"><i class="ic ic-clock"></i>Geçmiş</button>
+        <button class="nav-btn" data-view="settings"><i class="ic ic-gear"></i>Ayarlar</button>
+      </nav>
+      <div class="side-foot">
+        <div class="profile-chip" id="profileChip"></div>
+        <div class="raw-status" id="rawStatus"></div>
+        <div class="side-actions">
+          <button class="ghost-btn" id="btnFullscreen" title="Tam ekran (F11)">Tam ekran</button>
+          <button class="ghost-btn" id="btnQuit" title="Çıkış">Çıkış</button>
+        </div>
+      </div>
+    </aside>
+    <main id="view"></main>
+  </div>
+
+  <div id="toast" class="hidden"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,55 @@
+{
+  "name": "xr-senslab",
+  "productName": "XR SensLab",
+  "version": "1.1.0",
+  "description": "XR SensLab - performans tabanli hassasiyet bulucu (CS2, Valorant, Apex Legends, Fortnite)",
+  "main": "main.js",
+  "author": "Xyron",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/analysis.test.mjs test/scenarios.test.mjs test/training.test.mjs test/session.test.mjs test/sim.test.mjs",
+    "dist": "electron-builder --win portable --x64",
+    "validate": "node test/sim/validate.mjs"
+  },
+  "build": {
+    "appId": "com.xyron.senslab",
+    "productName": "XR SensLab",
+    "artifactName": "XR-SensLab.exe",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "node_modules/three/build/three.module.js",
+      "node_modules/three/build/three.core.js",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "signAndEditExecutable": true
+    },
+    "portable": {
+      "unpackDirName": "XR-SensLab"
+    },
+    "electronDist": "node_modules/electron/dist"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  }
+}
