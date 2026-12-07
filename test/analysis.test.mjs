@@ -1,5 +1,5 @@
-// Analiz motoru testleri: sentetik oyuncu verisiyle bilinen doÄŸru sonucun
-// geri bulunup bulunmadÄ±ÄŸÄ± kontrol edilir.  Ã‡alÄ±ÅŸtÄ±r: npm test
+// Analiz motoru testleri: sentetik oyuncu verisiyle bilinen doğru sonucun
+// geri bulunup bulunmadığı kontrol edilir.  Çalıştır: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeClickTrial, analyzeTrack, analyzeRun, analyzeSession, buildInsights } from '../src/js/analysis.js';
@@ -7,10 +7,10 @@ import { buildPlan, refineMults, validateMults, estimateDuration, countRuns, GAM
 import { convertSens, roundSens, formatSens, countsPer360 } from '../src/js/games.js';
 import { makeRng } from '../src/js/util.js';
 
-// Minimum-jerk profili (insan balistik hareketine yakÄ±n)
+// Minimum-jerk profili (insan balistik hareketine yakın)
 const mj = (s) => 10 * s ** 3 - 15 * s ** 4 + 6 * s ** 5;
 
-/** BaÅŸlangÄ±Ã§tan hedefe: tepki -> ilk hamle (gain*D) -> dÃ¼zeltme -> tÄ±k. */
+/** Başlangıçtan hedefe: tepki -> ilk hamle (gain*D) -> düzeltme -> tık. */
 function synthFlick({ D, r, gain, rt = 0.18, t1 = 0.2, t2 = 0.14, hz = 240, angle = 0 }) {
   const path = [];
   const ux = Math.cos(angle);
@@ -27,22 +27,22 @@ function synthFlick({ D, r, gain, rt = 0.18, t1 = 0.2, t2 = 0.14, hz = 240, angl
   return { t0: 0, t1: total, timeout: false, misses: 0, r, start: [0, 0], target: [D * ux, D * uy], path };
 }
 
-test('flick: ilk hamle oranÄ± ve overshoot/undershoot doÄŸru Ã¶lÃ§Ã¼lÃ¼r', () => {
+test('flick: ilk hamle oranı ve overshoot/undershoot doğru ölçülür', () => {
   for (const g of [0.8, 0.95, 1.15]) {
     const a = analyzeClickTrial(synthFlick({ D: 30, r: 1, gain: g, angle: 0.4 }));
-    assert.ok(a.valid, 'geÃ§erli olmalÄ±');
+    assert.ok(a.valid, 'geçerli olmalı');
     assert.ok(Math.abs(a.ratio - g) < 0.04, `oran ${a.ratio} ~ ${g}`);
     assert.equal(a.overshoot, g * 30 > 31);
     assert.equal(a.undershoot, g * 30 < 29);
     assert.ok(Math.abs(a.rt - 0.18) < 0.04, `tepki ${a.rt}`);
   }
   const small = analyzeClickTrial(synthFlick({ D: 2, r: 1, gain: 1 }));
-  assert.equal(small.valid, false, 'Ã§ok yakÄ±n hedef balistik analize girmez');
+  assert.equal(small.valid, false, 'çok yakın hedef balistik analize girmez');
 });
 
-test('takip: gecikme (ms) ve hÄ±z kazancÄ± doÄŸru Ã¶lÃ§Ã¼lÃ¼r', () => {
+test('takip: gecikme (ms) ve hız kazancı doğru ölçülür', () => {
   const rng = makeRng(7);
-  // ADAD benzeri: parÃ§a parÃ§a sabit hÄ±z, yumuÅŸak geÃ§iÅŸler
+  // ADAD benzeri: parça parça sabit hız, yumuşak geçişler
   const segs = [];
   let t = 0;
   while (t < 30) {
@@ -94,8 +94,8 @@ test('takip: pitch değişirken yapay yatay hız oluşmaz (gain ~1)', () => {
 });
 
 /**
- * Sentetik oyuncu: her senaryonun log-puanÄ± sens Ã§arpanÄ±na gÃ¶re parabol,
- * zamanla Ä±sÄ±nma ve gÃ¼rÃ¼ltÃ¼. GerÃ§ek optimum biliniyor -> geri bulunmalÄ±.
+ * Sentetik oyuncu: her senaryonun log-puanı sens çarpanına göre parabol,
+ * zamanla ısınma ve gürültü. Gerçek optimum biliniyor -> geri bulunmalı.
  */
 function simulateSession({ gameId, lengthId, optMult, seed, noise = 0.08, curv = 0.9, learn = 0.15, scenarioOpt = {} }) {
   const plan = buildPlan(gameId, lengthId, seed);
@@ -151,7 +151,7 @@ function simulateSession({ gameId, lengthId, optMult, seed, noise = 0.08, curv =
   return { results, plan };
 }
 
-test('oturum: bilinen optimum geri bulunur (orta test, farklÄ± optimumlar)', () => {
+test('oturum: bilinen optimum geri bulunur (orta test, farklı optimumlar)', () => {
   for (const opt of [0.78, 1.0, 1.3]) {
     const errs = [];
     for (let seed = 1; seed <= 12; seed++) {
@@ -163,11 +163,11 @@ test('oturum: bilinen optimum geri bulunur (orta test, farklÄ± optimumlar)', (
     const meanErr = errs.reduce((a, b) => a + b, 0) / errs.length;
     const maxErr = Math.max(...errs.map(Math.abs));
     assert.ok(Math.abs(meanErr) < 0.05, `opt ${opt}: ortalama hata ${(meanErr * 100).toFixed(1)}%`);
-    assert.ok(maxErr < 0.14, `opt ${opt}: en kÃ¶tÃ¼ hata ${(maxErr * 100).toFixed(1)}%`);
+    assert.ok(maxErr < 0.14, `opt ${opt}: en kötü hata ${(maxErr * 100).toFixed(1)}%`);
   }
 });
 
-test('oturum: kÄ±sa ve uzun testler de doÄŸru bÃ¶lgeyi bulur, uzun daha dar aralÄ±k verir', () => {
+test('oturum: kısa ve uzun testler de doğru bölgeyi bulur, uzun daha dar aralık verir', () => {
   const widths = {};
   for (const len of ['short', 'long']) {
     const ws = [];
@@ -180,50 +180,50 @@ test('oturum: kÄ±sa ve uzun testler de doÄŸru bÃ¶lgeyi bulur, uzun daha da
     }
     widths[len] = ws.reduce((a, b) => a + b) / ws.length;
   }
-  assert.ok(widths.long < widths.short, `uzun ${widths.long} < kÄ±sa ${widths.short}`);
+  assert.ok(widths.long < widths.short, `uzun ${widths.long} < kısa ${widths.short}`);
 });
 
-test('oturum: aralÄ±k dÄ±ÅŸÄ± optimumda sonuÃ§ doÄŸru yÃ¶ne gider', () => {
+test('oturum: aralık dışı optimumda sonuç doğru yöne gider', () => {
   const { results } = simulateSession({ gameId: 'apex', lengthId: 'medium', optMult: 1.9, seed: 5 });
   const res = analyzeSession(results, GAME_WEIGHTS.apex, { bootstrap: 200, seed: 5 });
   assert.ok(res.ok);
-  assert.ok(res.multFinal > 1.45, `yÃ¼ksek optimuma yÃ¶nelmeli: ${res.multFinal}`);
+  assert.ok(res.multFinal > 1.45, `yüksek optimuma yönelmeli: ${res.multFinal}`);
 });
 
-test('oturum: veri yetersizse aÃ§Ä±k hata mesajÄ± verir', () => {
+test('oturum: veri yetersizse açık hata mesajı verir', () => {
   const res = analyzeSession([], GAME_WEIGHTS.cs2);
   assert.equal(res.ok, false);
   assert.ok(res.reason.length > 0);
 });
 
-test('yorumlar Ã¼retilir', () => {
+test('yorumlar üretilir', () => {
   const { results } = simulateSession({ gameId: 'fortnite', lengthId: 'short', optMult: 1.2, seed: 3 });
   const res = analyzeSession(results, GAME_WEIGHTS.fortnite, { bootstrap: 100 });
   const ins = buildInsights(res);
   assert.ok(ins.length >= 2);
 });
 
-test('plan sÃ¼releri hedeflenen aralÄ±klarda', () => {
+test('plan süreleri hedeflenen aralıklarda', () => {
   const durs = {};
   for (const len of ['short', 'medium', 'long']) {
     durs[len] = estimateDuration(buildPlan('cs2', len, 1)) / 60;
   }
-  assert.ok(durs.short >= 26 && durs.short <= 34, `kÄ±sa ${durs.short}`);
+  assert.ok(durs.short >= 26 && durs.short <= 34, `kısa ${durs.short}`);
   assert.ok(durs.medium >= 43 && durs.medium <= 52, `orta ${durs.medium}`);
   assert.ok(durs.long >= 60 && durs.long <= 90, `uzun ${durs.long}`);
 });
 
-test('oyun dÃ¶nÃ¼ÅŸÃ¼mleri (aynÄ± DPI, birebir cm/360)', () => {
+test('oyun dönüşümleri (aynı DPI, birebir cm/360)', () => {
   assert.ok(Math.abs(convertSens('cs2', 1.0, 'valorant') - 0.3143) < 0.001);
   assert.ok(Math.abs(convertSens('valorant', 0.4, 'fortnite') - 5.04) < 0.01);
   assert.ok(Math.abs(convertSens('apex', 2.0, 'cs2') - 2.0) < 1e-9);
   assert.equal(roundSens('valorant', 0.35249), 0.352);
   assert.equal(formatSens('fortnite', 6.44), '6.4%');
-  // CS2 1.0 @ 800 DPI = 20454.5 count/360 = 25.57 inÃ§ = 64.9 cm
+  // CS2 1.0 @ 800 DPI = 20454.5 count/360 = 25.57 inç = 64.9 cm
   assert.ok(Math.abs((countsPer360('cs2', 1) / 800) * 2.54 - 51.95) < 0.05);
 });
 
-test('analyzeRun: tÄ±klama koÅŸusu puan ve metrik Ã¼retir', () => {
+test('analyzeRun: tıklama koşusu puan ve metrik üretir', () => {
   const trials = [];
   let t = 0;
   for (let i = 0; i < 20; i++) {
@@ -240,4 +240,20 @@ test('analyzeRun: tÄ±klama koÅŸusu puan ve metrik Ã¼retir', () => {
   assert.ok(r.score > 0);
   assert.ok(Math.abs(r.metrics.ratio - 0.95) < 0.04);
   assert.ok(Math.abs(r.bias) < 0.6, `bias ${r.bias}`);
+});
+
+test('oturum: eğri düzse "net fark yok" denir, belirgin optimumda denmez', () => {
+  let flatKeep = 0;
+  let peakKeep = 0;
+  for (let seed = 1; seed <= 10; seed++) {
+    const flat = simulateSession({ gameId: 'cs2', lengthId: 'quick', optMult: 1.0, seed, curv: 0.02 });
+    const rf = analyzeSession(flat.results, GAME_WEIGHTS.cs2, { bootstrap: 150, seed });
+    if (rf.keep) flatKeep++;
+    const peak = simulateSession({ gameId: 'cs2', lengthId: 'quick', optMult: 1.5, seed });
+    const rp = analyzeSession(peak.results, GAME_WEIGHTS.cs2, { bootstrap: 150, seed });
+    if (rp.keep) peakKeep++;
+    assert.ok(Number.isFinite(rp.gainZ));
+  }
+  assert.ok(flatKeep >= 7, `düz eğride net fark yok: ${flatKeep}/10`);
+  assert.equal(peakKeep, 0, 'mevcut sensten belirgin farklı optimumda "kal" denmemeli');
 });

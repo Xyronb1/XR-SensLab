@@ -142,16 +142,16 @@ export class TestSession {
     }, this);
     for (let i = 0; i < st.scenarios.length; i++) {
       let done = false;
-      while (!done) done = await this.runScenario(st, i, mult);
+      for (let attempt = 0; !done; attempt++) done = await this.runScenario(st, i, mult, attempt);
     }
   }
 
-  async runScenario(st, index, mult) {
+  async runScenario(st, index, mult, attempt = 0) {
     const id = st.scenarios[index];
     const sc = createScenario(id, this.engine, {
       game: this.game,
       duration: st.runDur,
-      seed: (this.plan.seed + this.order * 7919 + index * 104729) >>> 0,
+      seed: (this.plan.seed + this.order * 7919 + index * 104729 + attempt * 15485863) >>> 0,
       sfx: this.sfx,
     });
     this.current = { id, step: st, index, mult, sc };

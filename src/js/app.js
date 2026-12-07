@@ -136,7 +136,7 @@ function viewHome(root) {
       <div class="card hero-main hl">
         <div class="kicker">${esc(g.name)}</div>
         <h2>Sana en iyi oturan <span>sensi</span> bul.</h2>
-        <p>Kısa (~30 dk), Orta (~47 dk) veya Uzun (~77 dk) test. Her sens kör denenir, ısınma ve yorulma etkisi hesaptan ayıklanır, sonuç güven aralığıyla verilir.</p>
+        <p>Hızlı (~12 dk), Kısa (~30 dk), Orta (~47 dk) veya Uzun (~77 dk) test. Her sens kör denenir, ısınma ve yorulma etkisi hesaptan ayıklanır, sonuç güven aralığıyla verilir.</p>
         <div class="row">
           <button class="btn btn-primary btn-lg" id="hStart">Sens Bulmaya Başla</button>
           <button class="btn btn-secondary" id="hSettings">Oyun / Sens Ayarla</button>
@@ -160,7 +160,7 @@ function viewHome(root) {
       </div>` : ''}
     <h2 class="sec">Nasıl çalışır?</h2>
     <div class="grid g3">
-      <div class="card"><div class="step-num">1</div><h3>Kör geniş tarama</h3><p>Mevcut sensinin %62–%162 aralığında 5–7 farklı sens karışık sırada denenir. Hangisinin hangisi olduğunu bilmezsin; önyargı ve plasebo etkisi olmaz.</p></div>
+      <div class="card"><div class="step-num">1</div><h3>Kör geniş tarama</h3><p>Mevcut sensinin yaklaşık %60–%165 aralığında 5–7 farklı sens karışık sırada denenir. Hangisinin hangisi olduğunu bilmezsin; önyargı ve plasebo etkisi olmaz.</p></div>
       <div class="card"><div class="step-num">2</div><h3>Hassas tarama</h3><p>İlk taramada performans eğrinin tepe yaptığı bölgenin etrafında ±%6–13 aralıklı senslerle tekrar ölçüm yapılır.</p></div>
       <div class="card"><div class="step-num">3</div><h3>Doğrulama ve analiz</h3><p>Aday sens karşılaştırma sensiyle yeniden yarışır. Fitts throughput, overshoot, takip gecikmesi ve oyun ağırlıklarıyla eğri oturtulur; bootstrap ile güven aralığı hesaplanır.</p></div>
     </div>
@@ -634,6 +634,7 @@ function viewResults(root, entry) {
       <div class="note">${new Date(entry.date).toLocaleString('tr-TR')} · ${esc(L?.name || '')} test${entry.early ? ' (erken bitirildi)' : ''} · ${esc(g.name)}</div>
     </div>
     ${L?.quick ? `<div class="card warn-card" style="margin-bottom:14px"><b>Hızlı test sonucu:</b> ${esc(QUICK_NOTE)}</div>` : ''}
+    ${res.keep ? `<div class="card warn-card" style="margin-bottom:14px"><b>Net bir fark yok:</b> ölçülen performansın mevcut sensinle (${esc(fmt(base))}) önerilen değer arasında belirgin şekilde ayrılmıyor ve güven aralığı mevcut sensini de kapsıyor. Mevcut sensinde kalabilirsin; değiştirmek istersen önce Orta testle doğrula.</div>` : ''}
     <div class="res-hero">
       <div class="card res-main hl">
         <div class="kicker">Önerilen ${esc(g.short)} sens</div>
@@ -646,6 +647,7 @@ function viewResults(root, entry) {
         <div class="row" style="margin-top:24px">
           <button class="btn btn-primary" id="rApply">Bu sensi ayarlara kaydet</button>
           <button class="btn btn-secondary" id="rTrain">Bu sensle antrenman</button>
+          <button class="btn btn-secondary" id="rCopy" title="Tüm koşu verisi JSON olarak panoya kopyalanır (incelemek veya paylaşmak için)">Sonucu kopyala</button>
         </div>
       </div>
       <div class="card">
@@ -653,7 +655,8 @@ function viewResults(root, entry) {
         <div class="kv"><span>Performans eğrisi tepe noktası</span><b>${esc(fmt(toSens(res.perf.mult)))}${res.perf.concave ? '' : ' (sınırda)'}</b></div>
         <div class="kv"><span>Kas hafızası noktası (overshoot = undershoot, sadece bilgi)</span><b>${res.bias?.mult ? esc(fmt(toSens(res.bias.mult))) : 'belirsiz'}</b></div>
         <div class="kv"><span>Test edilen aralık</span><b>${esc(fmt(toSens(res.range[0])))} – ${esc(fmt(toSens(res.range[1])))}</b></div>
-        <div class="kv"><span>Geçerli koşu</span><b>${res.nRuns}</b></div>
+        <div class="kv"><span>Geçerli koşu</span><b>${res.nRuns}${entry.runs ? ` / ${entry.runs.filter((r) => r.phase !== 'warmup').length}` : ''}</b></div>
+        <div class="kv"><span>Mevcut sense göre beklenen fark</span><b>${!Number.isFinite(res.gainZ) ? '—' : res.gainZ < 0.1 ? 'çok küçük' : res.gainZ < 0.3 ? 'küçük-orta' : 'belirgin'}</b></div>
         <div class="kv"><span>Isınma / yorulma etkisi</span><b>${res.timeEffect > 0.15 ? 'ısınma ayıklandı' : res.timeEffect < -0.15 ? 'yorulma ayıklandı' : 'önemsiz'}</b></div>
         <div class="kv"><span>Süre</span><b>${fmtTime((entry.endedAt - entry.startedAt) / 1000)}</b></div>
         <p class="note" style="margin-top:10px">Öneri, oyun ağırlıklı performans eğrisinin tepesidir (tepe çevresinde yerel parabol); mevcut sensin zayıf bir önsel olarak hafifçe hesaba katılır. Overshoot/undershoot dengesi alışkanlığı ölçtüğü için öneriye katılmaz, sadece yorum için gösterilir. Değer ${esc(g.short)} menüsüne yazılabilecek hassasiyete yuvarlandı.</p>
@@ -704,6 +707,14 @@ function viewResults(root, entry) {
     if (entry.game === 'fortnite' && entry.recY) settings.sensY.fortnite = entry.recY;
     persist();
     toast(`${g.short} sensin ${fmt(rec)} olarak kaydedildi. Oyunda da aynı değeri gir.`);
+  });
+  $('#rCopy', root).addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify({ app: 'XR SensLab', ...entry }));
+      toast('Sonuç verisi panoya kopyalandı.');
+    } catch {
+      toast('Panoya kopyalanamadı.', true);
+    }
   });
   $('#rTrain', root).addEventListener('click', () => {
     const d = degPerCount(entry.game, rec, entry.game === 'fortnite' ? entry.recY : rec);
@@ -1115,8 +1126,10 @@ async function startTest(lengthId) {
 function buildEntry(out) {
   const res = out.res;
   const g = out.game;
-  const rec = res.ok ? roundSens(g, out.baseSens * res.multFinal) : null;
-  const recY = res.ok && g === 'fortnite' ? roundSens(g, out.baseSensY * res.multFinal) : null;
+  // Oyunun kabul ettiği aralığa sıkıştır (aksi halde kaydedilen değerle yeni test başlamaz)
+  const fit = (v) => roundSens(g, Math.min(GAMES[g].max, Math.max(GAMES[g].min, v)));
+  const rec = res.ok ? fit(out.baseSens * res.multFinal) : null;
+  const recY = res.ok && g === 'fortnite' ? fit(out.baseSensY * res.multFinal) : null;
   return {
     id: 'r' + out.endedAt,
     date: out.endedAt,

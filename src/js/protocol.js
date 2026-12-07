@@ -85,8 +85,8 @@ export const TRAINING_META = {
     tag: 'PEEK',
     kind: 'training',
     weapon: true,
-    desc: 'Siperin arkasındasın. Sol veya sağ ok yanınca o tarafta bir düşman açı tutuyor: A/D ile birkaç adım siperden çık, vur, siper al. Düşman seni görünce kısa sürede ateş eder; CS2 ve Valorant içinde koşarken atış sapar, önce dur.',
-    howto: 'A / D ile peek at, durup vur, siper al',
+    desc: "Arenada bir duvarın arkasındasın. Ok düşmanın yerini gösterir: sol, sağ ya da sol üst / sağ üst platform. A/D ile birkaç adım çık ve vur; düşman seni görünce kısa sürede ateş eder. Tur bitince başlangıç plakasına ışınlanırsın, plakada 1 sn bekleyince yeni düşman gelir. CS2: gerçekçi hareket fiziği, ters tuşla counter-strafe yapıp dur, sonra ateş et (basılı tutunca silahın sprey deseni).",
+    howto: 'A / D ile peek at, ters tuşla dur (counter-strafe), vur; basılı tut = sprey',
   },
   reflex: {
     name: 'Refleks',

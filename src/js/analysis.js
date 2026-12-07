@@ -140,7 +140,7 @@ export function analyzeClickTrial(trial) {
   const n = rs.ts.length;
   const along = new Float64Array(n);
   for (let i = 0; i < n; i++) {
-    const ex = wrapDeg(rs.ys[i] - sy) * cosP;
+    const ex = (rs.ys[i] - sy) * cosP; // yaw sarılmaz: 180°'yi aşan flick katlanmasın
     const ey = rs.ps[i] - sp;
     along[i] = ex * ux + ey * uy;
   }
@@ -709,8 +709,17 @@ export function analyzeSession(runResults, weights, opts = {}) {
     comfort = [Math.exp(lo), Math.exp(hi)];
   }
 
+  // Beklenen kazanç: eğriye göre önerinin mevcut sense üstünlüğü (z). Güven aralığı mevcut
+  // sensi kapsıyor ve kazanç rahat bölge eşiğinin (0.1 z) altındaysa "net fark yok" denir.
+  const gainZ = pred(xF) - pred(0);
+  const ciLo = xF - 1.2816 * sigF;
+  const ciHi = xF + 1.2816 * sigF;
+  const keep = ciLo <= 0 && ciHi >= 0 && gainZ < 0.1;
+
   Object.assign(result, {
     ok: true,
+    keep,
+    gainZ,
     multFinal: Math.exp(xF),
     xFinal: xF,
     sigmaFinal: sigF,
@@ -718,7 +727,7 @@ export function analyzeSession(runResults, weights, opts = {}) {
     confidence: sigF < 0.045 ? 'high' : sigF < 0.09 ? 'medium' : 'low',
     perf: { mult: Math.exp(xP), sigma: sigP, concave: v.concave, beta: fit.beta, rawVertex: Math.exp(v.clampedRaw) },
     bias: bias ? { mult: xBias !== null ? Math.exp(xBias) : null, sigma: sigB, c0: bias.c0, c1: bias.c1, tStat: bias.tStat } : null,
-    timeEffect: fit.beta[3],
+    timeEffect: fit.beta[3] + (useT2 ? fit.beta[4] : 0), // baştan sona net değişim
     comfort,
     range: [Math.exp(xmin), Math.exp(xmax)],
   });

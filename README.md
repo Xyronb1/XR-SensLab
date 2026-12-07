@@ -11,7 +11,7 @@ Performance-based sensitivity finder and aim trainer for **Counter-Strike 2**, *
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0b7bd6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848f)
 ![three.js](https://img.shields.io/badge/three.js-r187-000000)
-![Tests](https://img.shields.io/badge/tests-40%20passing-2ea44f)
+![Tests](https://img.shields.io/badge/tests-45%20passing-2ea44f)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 <img src="docs/images/results.png" alt="Result screen: recommended sensitivity, confidence interval and conversions" width="900" />
@@ -55,11 +55,13 @@ Most "sensitivity finders" ask you to pick a feeling or run one flick test, then
 - **Session checks.** A run where the mouse barely moved, or where you never fired in a click scenario, is not counted. The first time you get a short warning; the second time in a row the test pauses and asks whether to continue, finish with the data so far, or quit. Repeated runs with zero hits and a low frame rate also get a warning.
 - **An honest result screen.**
   - Recommended value, an 80% confidence interval (stratified bootstrap) and a "comfort zone".
+  - When the curve is too flat to tell (the interval includes your current value and the expected gain is tiny), it says so and tells you to stay on your current sensitivity instead of pushing a random change.
+  - *Copy result* puts the full run data (JSON) on the clipboard, so you can keep or share it.
   - Flick over/undershoot analysis and tracking lag.
   - Conversions to the other three games.
 - **Game-specific training modes:**
   - Rifle spray control, pistol tapping and headshot drills.
-  - A real peek drill: step out of cover with A / D, stop, shoot before the enemy shoots back.
+  - A peek arena: step out of cover with A / D, stop (counter-strafe in CS2) and shoot before the enemy shoots back. Enemies appear on the ground or on raised platforms.
   - Reflex and close-range tracking.
 - **First-person weapon models with recoil animation:**
   - CS2: AK-47, M4A4, MP9 and USP-S.
@@ -216,7 +218,7 @@ Training results are shown after each session and are never mixed into the sensi
 | **Pistol** (*Tabanca*) | Semi-auto tapping against strafing bots. 100 HP with per-weapon head and body damage; spamming makes recoil climb. | CS2 USP-S · VAL Ghost · Apex P2020 · FN Pistol |
 | **Spray transfer** | Spray across three bots in a row. | The same rifles as spray control |
 | **Headshot one-tap** (*Kafadan Tek Tık*) | Crosshair placement; only headshots count. | — |
-| **Peek** (*Peek Atma*) | A wide map with a cover box in the middle. An arrow tells you which side the enemy is on; press **A** or **D** to step out a few steps, stop and shoot. If you stay exposed too long the enemy shoots back. In CS2 and VALORANT, shots fired while moving are inaccurate, so counter-strafing matters. Reports time from arrow and from first sight in ms, deaths, wrong-side peeks and shots fired while moving. | The game's default rifle |
+| **Peek** (*Peek Atma*) | An arena with a wall in front of you and raised platforms behind it. An arrow shows where the enemy is: left, right, upper left or upper right (on a platform). Press **A** or **D** to step out a few steps, stop and shoot; hold the mouse button to spray with the weapon's pattern. If you stay exposed too long the enemy shoots back. After each round you are teleported back to the start plate; the next enemy comes after you stand on it for about a second. **CS2** uses Source-style movement (friction 5.2, stop speed 80, acceleration 5.5, 215 u/s with a rifle): releasing the key stops you in ~200 ms, counter-strafing (tapping the opposite key) in ~70 ms, and shots are accurate below 34% of max speed. The HUD shows your speed, and the summary reports counter-strafe stops and stop times. Also reports time from arrow and from first sight in ms, deaths, wrong-side peeks, shots fired while moving and ground vs platform times. `R` reloads. | The game's default rifle |
 | **Reflex** | Shrinking targets that disappear quickly. | — |
 | **Close tracking** (*Yakın Takip*) | Strafing and jumping bot at close range (Apex/Fortnite style). | — |
 
@@ -233,8 +235,8 @@ Pistol damage against an unarmored 100 HP bot:
 
 > **About the weapons:**
 > - Rate of fire, magazine size, reload time and damage are approximations of the in-game values and may drift with game patches.
-> - Recoil patterns follow each weapon's general direction and strength (for example, the AK-47 climbs, then pulls left, then right). They are **not** frame-exact copies.
-> - The 3D models are original low-poly models built from primitives for this app. No game assets are used.
+> - CS2 AK-47: the bullet-by-bullet shape comes from the 30-shot list used by the community spray trainer [cs2-ak-aim-train](https://github.com/captainzero93/cs2-ak-aim-train), scaled to the measured ~11° total climb ([turbosmurfs.gg](https://turbosmurfs.gg/article/cs2-spray-patterns)): straight up for ~9 bullets, then left, then right, then left again. The M4A4 uses the same measured magnitudes (~9° climb) with an approximate shape. Other patterns follow each weapon's general direction and strength. None of them are extracted from game files.
+> - The 3D weapon models are original and built procedurally in code for this app (`src/js/gunmodels.js`): bevelled extruded parts, rails, sights, procedural wood and polymer textures and gloved hands, about 7–11k triangles each. They follow the general shape of each weapon but are not copies, and no game assets are used.
 
 ## Build from source
 

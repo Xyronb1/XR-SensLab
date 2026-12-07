@@ -51,17 +51,20 @@ function play(id, game, { weapon, seconds = 20, clickGap = 0.12, compensate = tr
     } else if (id === 'headshot') {
       if (sc.bot && rt - sc.spawnT > 0.18) target = sc.head;
     } else if (id === 'peek') {
-      // Ok yönüne A/D ile çık; görününce bırak (dur), ~0.2 sn sonra vur; tur bitince siper al
+      // Ok yönüne A/D ile çık; görününce ters tuşla dur (counter-strafe), isabetli hıza inince
+      // ~0.2 sn sonra vur. Tur bitince oyun seni başlangıca ışınlar.
       let want = 0;
-      if (sc.state === 'cue' || sc.state === 'exposed') want = sc.visible ? 0 : sc.side;
-      else if (Math.abs(sc.px) > 0.1) want = -Math.sign(sc.px);
+      if (sc.state === 'cue' || sc.state === 'exposed') {
+        if (!sc.visible) want = sc.side;
+        else if (!sc.accurate && Math.sign(sc.v) === sc.side) want = -sc.side;
+      }
       const key = (d) => (d < 0 ? 'KeyA' : 'KeyD');
       if (want !== peekDir) {
         if (peekDir) sc.keyUp(key(peekDir));
         if (want) sc.keyDown(key(want));
         peekDir = want;
       }
-      if (sc.state === 'exposed' && sc.visible && Math.abs(sc.v) < 0.5 && rt - sc.visT > 0.2) target = sc.headW;
+      if (sc.state === 'exposed' && sc.visible && sc.accurate && rt - sc.visT > 0.2) target = sc.headW;
     } else if (id === 'reflex') {
       if (sc.tg && rt - sc.tg.t0 > 0.2) target = sc.tg.pos;
     }
@@ -196,12 +199,14 @@ test('peek: siperin arkasındaki düşman vurulamaz, çıkınca vurulur; geç ka
   aimAt(e, sc.headW);
   e.simT += 0.3;
   sc.mouseDown(0, e.simT);
+  sc.mouseUp(0, e.simT);
   assert.equal(sc.results.length, 0, 'siper arkası vuruş sayılmamalı');
   // Doğru tarafa çık: görünür olur
   sc.keyDown(sc.side < 0 ? 'KeyA' : 'KeyD');
   for (let k = 0; k < 480 && !sc.visible; k++) { e.simT += DT; e.step(e.simT, DT); }
   assert.ok(sc.visible, 'çıkınca düşman görünmeli');
   assert.ok(Math.abs(sc.px) < 2.2, `birkaç adımda görünmeli (px ${sc.px.toFixed(2)})`);
+  sc.keyUp(sc.side < 0 ? 'KeyA' : 'KeyD');
   // Düşmana bakıp beklersen düşman ateş eder
   run(sc.p.enemyRT + 0.1);
   assert.equal(sc.deaths, 1, 'geç kalan oyuncu vurulmalı');
@@ -224,4 +229,124 @@ test('refleks: 100 ms altı vuruş tahmin sayılır, tepki ortalamasına girmez'
   assert.equal(sc.reacts.length, 0);
   const rows = sc.summary();
   assert.equal(rows.find((r) => r[0] === 'Vurulan')[1], '1 / 1');
+});
+
+/** Peek sahnesi kur (cs2), bekleme döngüsü yardımcısı ile. */
+function peekSetup(game = 'cs2', seed = 1) {
+  const e = makeHeadlessEngine();
+  const sc = createMode('peek', e, { game, duration: 120, seed, sfx: silent });
+  e.setScenario(sc);
+  sc.preview();
+  sc.begin();
+  const run = (sec, fn) => {
+    for (let k = 0; k < sec * 240; k++) {
+      e.simT += DT;
+      fn?.();
+      e.step(e.simT, DT);
+    }
+  };
+  return { e, sc, run };
+}
+
+test('peek CS2: counter-strafe, tuşu bırakmaktan çok daha hızlı durdurur (Source fiziği)', () => {
+  const { sc, run } = peekSetup('cs2');
+  sc.keyDown('KeyD');
+  run(0.62); // duvara (MAX_X) varmadan tam hıza çık
+  assert.ok(sc.v > 0.95 * sc.p.speed, `tam hız ${sc.v.toFixed(2)}`);
+  // 1) Sadece bırak
+  sc.keyUp('KeyD');
+  run(0.6);
+  const rel = sc.stops.at(-1);
+  assert.equal(rel.counter, false);
+  // 2) Tekrar koş, ters tuşla dur
+  sc.keyDown('KeyA');
+  run(0.75);
+  assert.ok(sc.v < -0.95 * sc.p.speed);
+  sc.keyUp('KeyA');
+  sc.keyDown('KeyD');
+  for (let k = 0; k < 240 && !sc.accurate; k++) run(1 / 240);
+  sc.keyUp('KeyD');
+  run(0.05);
+  const cs = sc.stops.at(-1);
+  assert.equal(cs.counter, true);
+  assert.ok(rel.dur > 0.17 && rel.dur < 0.26, `bırakınca durma ${Math.round(rel.dur * 1000)} ms`);
+  assert.ok(cs.dur < 0.11, `counter-strafe durma ${Math.round(cs.dur * 1000)} ms`);
+  const rows = Object.fromEntries(sc.summary());
+  assert.equal(rows['Counter-strafe ile durma'], '1 / 2');
+});
+
+test('peek: tur bitince başlangıca ışınlanır; plakada bekleyince yeni düşman gelir', () => {
+  const { e, sc, run } = peekSetup('cs2', 3);
+  run(2.2);
+  assert.equal(sc.state, 'cue');
+  // Doğru tarafa çık, görününce dur ve vur
+  const key = sc.side < 0 ? 'KeyA' : 'KeyD';
+  sc.keyDown(key);
+  for (let k = 0; k < 960 && !sc.visible; k++) run(1 / 240);
+  sc.keyUp(key);
+  for (let k = 0; k < 240 && !sc.accurate; k++) run(1 / 240);
+  sc._updateWorld();
+  aimAt(e, sc.headW);
+  sc.mouseDown(0, e.simT);
+  sc.mouseUp(0, e.simT);
+  assert.equal(sc.results.length, 1, 'kafadan vuruş öldürür');
+  assert.equal(sc.state, 'reset');
+  run(sc.p.resetDelay + 0.05);
+  assert.equal(sc.state, 'arm');
+  assert.equal(sc.px, 0, 'başlangıca ışınlanmalı');
+  assert.equal(sc.gun.ammo, sc.gun.w.mag, 'şarjör dolmalı');
+  // Plakadan çıkarsan düşman gelmez
+  sc.keyDown('KeyD');
+  run(0.3);
+  sc.keyUp('KeyD');
+  run(3);
+  assert.equal(sc.state, 'arm', 'plakada değilken düşman gelmemeli');
+  // Plakaya dön ve counter-strafe ile üstünde dur
+  sc.keyDown('KeyA');
+  for (let k = 0; k < 960 && sc.px > 0.3; k++) run(1 / 240);
+  sc.keyUp('KeyA');
+  sc.keyDown('KeyD');
+  for (let k = 0; k < 240 && sc.v < -0.2; k++) run(1 / 240);
+  sc.keyUp('KeyD');
+  run(0.4);
+  assert.ok(Math.abs(sc.px) < 0.4, `plakada ${sc.px.toFixed(2)}`);
+  run(0.6);
+  assert.equal(sc.state, 'arm', 'plakaya dönünce önce ~1 sn bekler');
+  run(1.6);
+  assert.equal(sc.state, 'cue', 'beklemeden sonra düşman gelir');
+});
+
+test('peek: üst platform düşmanları platformun üstünde, başta gizli, çıkınca görünür', () => {
+  const { e, sc } = peekSetup('cs2', 5);
+  let high = 0;
+  for (let i = 0; i < 60; i++) {
+    const side = i % 2 ? 1 : -1;
+    sc._placeEnemy(side, i % 3 === 0);
+    sc._updateWorld();
+    assert.equal(sc._occluded(sc.headW), true, 'başlangıçta düşman görünmemeli');
+    if (i % 3 === 0) {
+      high++;
+      assert.ok(sc.bot.position.y > e.floorY + 2, 'platform üstünde');
+      const pl = sc.platforms.find((q) => Math.abs(q.top - sc.bot.position.y) < 1e-9 && q.side === side);
+      assert.ok(pl, 'bir platformun üstünde durmalı');
+      assert.ok(Math.abs(sc.bot.position.x - pl.x) <= pl.w / 2, 'platformun içinde');
+    }
+    const head = sc.headW.clone();
+    assert.equal(sc._blockedLocal(side * 2.8, head), false, 'birkaç adım çıkınca görünmeli');
+  }
+  assert.equal(high, 20);
+});
+
+test('peek: basılı tutunca AK-47 sprey atar, nişan desene göre kayar', () => {
+  const { e, sc, run } = peekSetup('cs2', 2);
+  run(0.5);
+  sc.mouseDown(0, e.simT);
+  run(0.95); // ~10 mermi (600/dk)
+  sc.mouseUp(0, e.simT);
+  const fired = sc.gun.w.mag - sc.gun.ammo;
+  assert.ok(fired >= 10 && fired <= 11, `mermi ${fired}`);
+  assert.equal(sc.shots, 0, 'tur dışındaki mermiler isabet istatistiğine girmez');
+  assert.ok(e.recoil > 8, `AK ilk 10 mermide ~9° yukarı tırmanır (${e.recoil.toFixed(1)}°)`);
+  run(1.0);
+  assert.ok(e.recoil < 0.5, 'ateş kesilince nişan geri döner');
 });

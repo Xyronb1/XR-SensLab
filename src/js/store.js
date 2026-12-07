@@ -37,10 +37,25 @@ function deepMerge(base, over) {
 export function loadSettings() {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    return deepMerge(DEFAULT_SETTINGS, raw ? JSON.parse(raw) : null);
+    return sanitize(deepMerge(DEFAULT_SETTINGS, raw ? JSON.parse(raw) : null));
   } catch {
     return structuredClone(DEFAULT_SETTINGS);
   }
+}
+
+/** Bozuk / eski ayar değerlerini varsayılana çeker (bilinmeyen oyun, sayı olmayan sens, ses vb.). */
+function sanitize(s) {
+  const d = DEFAULT_SETTINGS;
+  if (!GAMES[s.game]) s.game = d.game;
+  for (const id of Object.keys(GAMES)) {
+    const v = Number(s.sens[id]);
+    s.sens[id] = Number.isFinite(v) && v >= GAMES[id].min && v <= GAMES[id].max ? v : d.sens[id];
+  }
+  const fy = Number(s.sensY.fortnite);
+  s.sensY.fortnite = Number.isFinite(fy) && fy >= GAMES.fortnite.min && fy <= GAMES.fortnite.max ? fy : d.sensY.fortnite;
+  const vol = Number(s.volume);
+  s.volume = Number.isFinite(vol) ? Math.min(1, Math.max(0, vol)) : d.volume;
+  return s;
 }
 
 export function saveSettings(s) {
@@ -56,7 +71,8 @@ export function loadHistory() {
   try {
     const raw = localStorage.getItem(HISTORY_KEY);
     const arr = raw ? JSON.parse(raw) : [];
-    return Array.isArray(arr) ? arr : [];
+    // Bilinmeyen oyunlu / bozuk kayıtlar geçmiş sayfasını çökertmesin
+    return Array.isArray(arr) ? arr.filter((e) => e && typeof e === 'object' && GAMES[e.game]) : [];
   } catch {
     return [];
   }

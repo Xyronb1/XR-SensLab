@@ -17,7 +17,14 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding');
 // Chromium'da saniyede binlerce kare üretip gerçek görüntüyü takılttığı ölçüldü
 // (rAF ~7000/sn, kareler arası 148 ms takılma). Vsync ile çizim ekranın Hz'ine kilitli.
 
+// Yalnızca geliştirici doğrulaması: ayrı veri klasörü (kullanıcının ayarlarına/geçmişine dokunmaz,
+// tek-örnek kilidi de ayrı olur).
+if (process.env.XR_DEBUG && process.env.XR_USER_DATA) app.setPath('userData', process.env.XR_USER_DATA);
+
 let win = null;
+// Yalnızca geliştirici doğrulaması: XR_HIDDEN=1 ile pencere hiç gösterilmez (offscreen çizim),
+// kullanıcı başka bir şey (ör. oyun) oynarken arka planda test edilebilir.
+const HIDDEN = !!(process.env.XR_DEBUG && process.env.XR_HIDDEN);
 
 function createWindow() {
   win = new BrowserWindow({
@@ -37,10 +44,13 @@ function createWindow() {
       sandbox: true,
       backgroundThrottling: false,
       spellcheck: false,
+      offscreen: HIDDEN,
     },
   });
   win.setMenu(null);
+  if (HIDDEN) win.webContents.setFrameRate(60);
   win.once('ready-to-show', () => {
+    if (HIDDEN) return;
     win.maximize();
     win.show();
   });
@@ -53,7 +63,8 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith('file://')) e.preventDefault();
+    e.preventDefault(); // tek sayfalık uygulama: sürükle-bırak dahil her gezinmeyi engelle
+    if (/^https?:\/\//.test(url)) shell.openExternal(url);
   });
   // F11 tam ekran, F12 geliştirici araçları kapalı (yanlışlıkla açılmasın)
   win.webContents.on('before-input-event', (e, input) => {
