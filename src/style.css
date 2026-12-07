@@ -33,9 +33,8 @@ button, input, select { font-family: inherit; }
 #app { position: fixed; inset: 0; z-index: 10; display: flex; background: radial-gradient(1200px 700px at 70% -10%, rgba(0, 229, 199, 0.08), transparent 60%), rgba(5, 7, 10, 0.86); }
 .sidebar { width: 248px; flex: none; display: flex; flex-direction: column; padding: 22px 16px; background: rgba(8, 11, 16, 0.92); border-right: 1px solid var(--line); }
 .brand { display: flex; align-items: center; gap: 12px; padding: 4px 8px 26px; }
-.brand-mark { width: 34px; height: 34px; border-radius: 9px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); display: grid; place-items: center; box-shadow: 0 0 22px var(--accent-glow); }
-.brand-mark span { width: 12px; height: 12px; border: 2.5px solid #031512; border-radius: 50%; position: relative; }
-.brand-mark span::after { content: ''; position: absolute; inset: 2.5px; background: #031512; border-radius: 50%; }
+.brand-mark { width: 34px; height: 34px; border-radius: 8px; background: #08080a; border: 1px solid #26282e; display: grid; place-items: center; }
+.brand-mark svg { width: 100%; height: 100%; display: block; }
 .brand-text { font-weight: 800; letter-spacing: 3px; font-size: 17px; }
 .brand-text b { color: var(--accent); }
 nav { display: flex; flex-direction: column; gap: 4px; }

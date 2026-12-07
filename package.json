@@ -1,7 +1,7 @@
 {
   "name": "xr-senslab",
   "productName": "XR SensLab",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "XR SensLab - performans tabanli hassasiyet bulucu (CS2, Valorant, Apex Legends, Fortnite)",
   "main": "main.js",
   "author": "Xyron",
