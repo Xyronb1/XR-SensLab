@@ -12,7 +12,7 @@ Performance-based sensitivity finder and aim trainer for **Counter-Strike 2**, *
 ![Electron](https://img.shields.io/badge/Electron-45-47848f)
 ![three.js](https://img.shields.io/badge/three.js-r187-000000)
 ![Tests](https://img.shields.io/badge/tests-45%20passing-2ea44f)
-![License](https://img.shields.io/badge/license-MIT-blue)
+![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 
 <img src="docs/images/results.png" alt="Result screen: recommended sensitivity, confidence interval and conversions" width="900" />
 
@@ -334,4 +334,4 @@ No. The app makes no network requests (its content security policy blocks them).
 
 ## License
 
-Released under the [MIT License](LICENSE). Copyright © 2026 Xyron.
+Released under the [Apache License 2.0](LICENSE). Copyright © 2026 Xyron.

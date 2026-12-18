@@ -5,7 +5,7 @@
   "description": "XR SensLab - performans tabanli hassasiyet bulucu (CS2, Valorant, Apex Legends, Fortnite)",
   "main": "main.js",
   "author": "Xyron",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "private": true,
   "scripts": {
     "start": "electron .",
