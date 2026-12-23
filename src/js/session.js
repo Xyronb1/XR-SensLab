@@ -1,9 +1,9 @@
 // Test oturumu yöneticisi: plan adımlarını sırayla oynatır, verileri toplar,
-// ara analizlerle hassas tarama / doğrulama sensitivitelerini belirler.
+// her uyarlanır blokta denenecek sensi o ana kadarki sonuçlardan seçer.
 import { createScenario } from './scenarios.js';
-import { analyzeRun, analyzeSession } from './analysis.js';
+import { analyzeRun, analyzeSession, hasEnoughData, planNextBlock } from './analysis.js';
 import { createMode } from './training.js';
-import { LENGTHS, GAME_WEIGHTS, SCENARIO_META, ALL_MODES, refineMults, validateMults, countRuns, RUN_OVERHEAD_SEC, BREAK_SEC, BLOCK_INTRO_SEC } from './protocol.js';
+import { LENGTHS, GAME_WEIGHTS, SCENARIO_META, ALL_MODES, countRuns, RUN_OVERHEAD_SEC, BREAK_SEC, BLOCK_INTRO_SEC } from './protocol.js';
 import { degPerCount } from './games.js';
 
 /** Bir koşuda bundan az nişan hareketi (derece) = mouse kıpırdamadı sayılır. */
@@ -33,8 +33,8 @@ export class TestSession {
     this.results = [];
     this.order = 0;
     this.labels = new Map();
-    this.refine = null;
-    this.validate = null;
+    this.settled = false; // sonuç netleştiği için kalan bloklar atlandı mı
+    this.lastMult = null;
     this.current = null; // { scenario, step, mult }
     this.phase = 'warmup';
     this._interrupt = null;
@@ -48,19 +48,21 @@ export class TestSession {
     return this.labels.get(k);
   }
 
-  interim() {
-    const r = analyzeSession(this.results, this.weights, { bootstrap: 150, seed: this.plan.seed, priorSigma: LENGTHS[this.plan.lengthId]?.priorSigma });
-    return r.ok ? r.multFinal : 1;
+  resolveMult(st) {
+    if (st.resolvedMult != null) return st.resolvedMult;
+    if (st.mult != null) return st.mult;
+    const block = { scenarios: st.scenarios, dur: st.runDur, t: this.order / this.totalRuns };
+    const next = planNextBlock(this.results, this.weights, block, { seed: this.plan.seed + st.blockNo, lastMult: this.lastMult });
+    st.regret = next.regret;
+    return next.mult;
   }
 
-  resolveMult(st) {
-    if (st.mult != null) return st.mult;
-    if (st.multRef.kind === 'refine') {
-      if (!this.refine) this.refine = refineMults(this.plan.lengthId, this.interim());
-      return this.refine[st.multRef.i];
-    }
-    if (!this.validate) this.validate = validateMults(this.interim());
-    return this.validate[st.multRef.i];
+  /** Öneri yeterince netleştiyse kalan uyarlanır bloklara gerek yok. */
+  isSettled(st) {
+    const limit = LENGTHS[this.plan.lengthId]?.settle;
+    if (!limit || st.multRef?.kind !== 'adapt') return false;
+    st.resolvedMult = this.resolveMult(st);
+    return st.regret < limit;
   }
 
   remainingSec() {
@@ -107,6 +109,12 @@ export class TestSession {
       for (let i = 0; i < this.plan.steps.length; i++) {
         this.stepIndex = i;
         const st = this.plan.steps[i];
+        // Mola ve aşama kartından önce bak: netleştiyse oyuncu boşuna bekletilmesin
+        const upcoming = st.phase === 'adapt' || st.type === 'break' ? this.plan.steps.slice(i).find((x) => x.type === 'block') : null;
+        if (upcoming && this.isSettled(upcoming)) {
+          this.settled = true;
+          break;
+        }
         if (st.type === 'phase') {
           this.phase = st.phase;
           await this.ui.phaseCard(st, this);
@@ -130,6 +138,7 @@ export class TestSession {
   async runBlock(st) {
     const mult = this.resolveMult(st);
     st.resolvedMult = mult;
+    this.lastMult = mult;
     this.engine.setSensitivity(this.base.x * mult, this.base.y * mult);
     const blocks = this.plan.steps.filter((s) => s.type === 'block');
     await this.ui.blockCard({
@@ -182,7 +191,7 @@ export class TestSession {
       if (this.inactive >= 2) {
         this.inactive = 0;
         this.engine.unlock();
-        const canFinish = analyzeSession(this.results, this.weights, { bootstrap: 0 }).ok;
+        const canFinish = hasEnoughData(this.results);
         const c = await this.ui.alertCard?.({
           title: noMove ? 'Mouse hareket etmiyor' : 'Ateş edilmiyor',
           text: noMove
@@ -208,6 +217,7 @@ export class TestSession {
       scenario: id,
       mult,
       phase: st.phase,
+      block: st.blockNo,
       order: this.order,
       tNorm: this.order / this.totalRuns,
       duration: st.runDur,
@@ -224,7 +234,7 @@ export class TestSession {
         const c = await this.ui.alertCard?.({
           title: 'Hiç isabet yok',
           text: "Son 2 tıklama koşusunda hedefleri hiç vuramadın. Ayarlar'daki oyun ve sens doğru mu? Mouse DPI'ını testten önce değiştirdiysen eski haline al. Koşular sayıldı; devam edebilirsin.",
-          canFinish: analyzeSession(this.results, this.weights, { bootstrap: 0 }).ok,
+          canFinish: hasEnoughData(this.results),
         }, this);
         if (c === 'quit') throw ABORT;
         if (c === 'finish') throw FINISH_EARLY;
@@ -240,7 +250,7 @@ export class TestSession {
     this._interrupt = null;
     sc.dispose();
     this.engine.setScenario(null);
-    const canFinish = analyzeSession(this.results, this.weights, { bootstrap: 0 }).ok;
+    const canFinish = hasEnoughData(this.results);
     const choice = await this.ui.pauseCard({ canFinish }, this);
     if (choice === 'finish') throw FINISH_EARLY;
     if (choice === 'quit') throw ABORT;
@@ -249,10 +259,11 @@ export class TestSession {
 
   finish(early) {
     this.engine.unlock();
-    const res = analyzeSession(this.results, this.weights, { bootstrap: 500, seed: this.plan.seed, priorSigma: LENGTHS[this.plan.lengthId]?.priorSigma });
+    const res = analyzeSession(this.results, this.weights, { seed: this.plan.seed });
     return {
       aborted: false,
       early,
+      settled: this.settled,
       res,
       results: this.results,
       game: this.game,

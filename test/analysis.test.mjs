@@ -2,8 +2,8 @@
 // geri bulunup bulunmadığı kontrol edilir.  Çalıştır: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeClickTrial, analyzeTrack, analyzeRun, analyzeSession, buildInsights } from '../src/js/analysis.js';
-import { buildPlan, refineMults, validateMults, estimateDuration, countRuns, GAME_WEIGHTS, SCENARIO_META } from '../src/js/protocol.js';
+import { analyzeClickTrial, analyzeTrack, analyzeRun, analyzeSession, buildInsights, planNextBlock } from '../src/js/analysis.js';
+import { buildPlan, estimateDuration, countRuns, GAME_WEIGHTS, SCENARIO_META } from '../src/js/protocol.js';
 import { convertSens, roundSens, formatSens, countsPer360 } from '../src/js/games.js';
 import { makeRng } from '../src/js/util.js';
 
@@ -103,8 +103,7 @@ function simulateSession({ gameId, lengthId, optMult, seed, noise = 0.08, curv =
   const results = [];
   let order = 0;
   const totalRuns = countRuns(plan);
-  let refine = null;
-  let valid = null;
+  let last = null;
   const biasNeutral = optMult * 0.97;
   const runBlock = (st, mult) => {
     for (const s of st.scenarios) {
@@ -120,6 +119,8 @@ function simulateSession({ gameId, lengthId, optMult, seed, noise = 0.08, curv =
         kind: SCENARIO_META[s].kind,
         mult,
         phase: st.phase,
+        block: st.blockNo,
+        dur: st.runDur,
         order,
         tNorm,
         score: Math.exp(logScore),
@@ -133,19 +134,8 @@ function simulateSession({ gameId, lengthId, optMult, seed, noise = 0.08, curv =
   for (const st of plan.steps) {
     if (st.type !== 'block') continue;
     let mult = st.mult;
-    if (st.multRef?.kind === 'refine') {
-      if (!refine) {
-        const interim = analyzeSession(results, GAME_WEIGHTS[gameId], { bootstrap: 150, seed });
-        refine = refineMults(lengthId, interim.ok ? interim.multFinal : 1);
-      }
-      mult = refine[st.multRef.i];
-    } else if (st.multRef?.kind === 'validate') {
-      if (!valid) {
-        const interim = analyzeSession(results, GAME_WEIGHTS[gameId], { bootstrap: 150, seed });
-        valid = validateMults(interim.ok ? interim.multFinal : 1);
-      }
-      mult = valid[st.multRef.i];
-    }
+    if (st.multRef) mult = planNextBlock(results, GAME_WEIGHTS[gameId], { scenarios: st.scenarios, dur: st.runDur, t: order / totalRuns }, { seed, lastMult: last }).mult;
+    last = mult;
     runBlock(st, mult);
   }
   return { results, plan };
@@ -156,7 +146,7 @@ test('oturum: bilinen optimum geri bulunur (orta test, farklı optimumlar)', () 
     const errs = [];
     for (let seed = 1; seed <= 12; seed++) {
       const { results } = simulateSession({ gameId: 'valorant', lengthId: 'medium', optMult: opt, seed });
-      const res = analyzeSession(results, GAME_WEIGHTS.valorant, { bootstrap: 200, seed });
+      const res = analyzeSession(results, GAME_WEIGHTS.valorant, { seed });
       assert.ok(res.ok, res.reason);
       errs.push(Math.log(res.multFinal / opt));
     }
@@ -173,7 +163,7 @@ test('oturum: kısa ve uzun testler de doğru bölgeyi bulur, uzun daha dar aral
     const ws = [];
     for (let seed = 21; seed <= 28; seed++) {
       const { results } = simulateSession({ gameId: 'cs2', lengthId: len, optMult: 1.15, seed });
-      const res = analyzeSession(results, GAME_WEIGHTS.cs2, { bootstrap: 200, seed });
+      const res = analyzeSession(results, GAME_WEIGHTS.cs2, { seed });
       assert.ok(res.ok);
       assert.ok(Math.abs(Math.log(res.multFinal / 1.15)) < 0.16, `${len}: ${res.multFinal}`);
       ws.push(Math.log(res.ci80[1] / res.ci80[0]));
@@ -185,7 +175,7 @@ test('oturum: kısa ve uzun testler de doğru bölgeyi bulur, uzun daha dar aral
 
 test('oturum: aralık dışı optimumda sonuç doğru yöne gider', () => {
   const { results } = simulateSession({ gameId: 'apex', lengthId: 'medium', optMult: 1.9, seed: 5 });
-  const res = analyzeSession(results, GAME_WEIGHTS.apex, { bootstrap: 200, seed: 5 });
+  const res = analyzeSession(results, GAME_WEIGHTS.apex, { seed: 5 });
   assert.ok(res.ok);
   assert.ok(res.multFinal > 1.45, `yüksek optimuma yönelmeli: ${res.multFinal}`);
 });
@@ -198,7 +188,7 @@ test('oturum: veri yetersizse açık hata mesajı verir', () => {
 
 test('yorumlar üretilir', () => {
   const { results } = simulateSession({ gameId: 'fortnite', lengthId: 'short', optMult: 1.2, seed: 3 });
-  const res = analyzeSession(results, GAME_WEIGHTS.fortnite, { bootstrap: 100 });
+  const res = analyzeSession(results, GAME_WEIGHTS.fortnite);
   const ins = buildInsights(res);
   assert.ok(ins.length >= 2);
 });
@@ -210,7 +200,7 @@ test('plan süreleri hedeflenen aralıklarda', () => {
   }
   assert.ok(durs.short >= 26 && durs.short <= 34, `kısa ${durs.short}`);
   assert.ok(durs.medium >= 43 && durs.medium <= 52, `orta ${durs.medium}`);
-  assert.ok(durs.long >= 60 && durs.long <= 90, `uzun ${durs.long}`);
+  assert.ok(durs.long >= 65 && durs.long <= 85, `uzun ${durs.long}`);
 });
 
 test('oyun dönüşümleri (aynı DPI, birebir cm/360)', () => {
@@ -247,13 +237,48 @@ test('oturum: eğri düzse "net fark yok" denir, belirgin optimumda denmez', () 
   let peakKeep = 0;
   for (let seed = 1; seed <= 10; seed++) {
     const flat = simulateSession({ gameId: 'cs2', lengthId: 'quick', optMult: 1.0, seed, curv: 0.02 });
-    const rf = analyzeSession(flat.results, GAME_WEIGHTS.cs2, { bootstrap: 150, seed });
+    const rf = analyzeSession(flat.results, GAME_WEIGHTS.cs2, { seed });
     if (rf.keep) flatKeep++;
     const peak = simulateSession({ gameId: 'cs2', lengthId: 'quick', optMult: 1.5, seed });
-    const rp = analyzeSession(peak.results, GAME_WEIGHTS.cs2, { bootstrap: 150, seed });
+    const rp = analyzeSession(peak.results, GAME_WEIGHTS.cs2, { seed });
     if (rp.keep) peakKeep++;
-    assert.ok(Number.isFinite(rp.gainZ));
+    assert.ok(rp.gain > 0.05, `kazanç ${rp.gain}`);
   }
   assert.ok(flatKeep >= 7, `düz eğride net fark yok: ${flatKeep}/10`);
   assert.equal(peakKeep, 0, 'mevcut sensten belirgin farklı optimumda "kal" denmemeli');
+});
+
+test('oturum: dalgınlıkla batan birkaç koşu öneriyi kaydırmaz', () => {
+  const { results } = simulateSession({ gameId: 'cs2', lengthId: 'medium', optMult: 1.2, seed: 9 });
+  const clean = analyzeSession(results, GAME_WEIGHTS.cs2, { seed: 9 });
+  const hurt = results.map((r, i) => (i % 17 === 8 ? { ...r, score: r.score * 0.45 } : r));
+  const res = analyzeSession(hurt, GAME_WEIGHTS.cs2, { seed: 9 });
+  assert.ok(Math.abs(res.xFinal - clean.xFinal) < 0.08, `kayma ${res.xFinal - clean.xFinal}`);
+});
+
+test('oturum: ısınma sensin etkisi sanılmaz', () => {
+  // Güçlü ısınma: puan test boyunca ~%40 artıyor, gerçek optimum yine 0.85
+  const errs = [];
+  for (let seed = 1; seed <= 6; seed++) {
+    const { results } = simulateSession({ gameId: 'cs2', lengthId: 'medium', optMult: 0.85, seed, learn: 0.35 });
+    const res = analyzeSession(results, GAME_WEIGHTS.cs2, { seed });
+    assert.ok(res.timeEffect > 0.15, `ısınma görülmeli: ${res.timeEffect}`);
+    errs.push(Math.abs(Math.log(res.multFinal / 0.85)));
+  }
+  assert.ok(Math.max(...errs) < 0.14, `en kötü ${Math.max(...errs)}`);
+});
+
+test('sonuç geçmişe yazılabilir: JSON gidiş-dönüşünde bozulmaz', () => {
+  const { results } = simulateSession({ gameId: 'cs2', lengthId: 'quick', optMult: 1.1, seed: 4 });
+  const res = analyzeSession(results, GAME_WEIGHTS.cs2, { seed: 4 });
+  assert.deepEqual(JSON.parse(JSON.stringify(res)).curve, res.curve);
+  assert.ok(res.curve.length > 20 && res.curve.every((p) => p.every(Number.isFinite)));
+});
+
+test('eski kayıtların açıklamaları NaN içermez', () => {
+  const old = { ok: true, keep: false, multFinal: 0.8, byMult: [{ mult: 1, ratio: 0.95 }, { mult: 0.8, ratio: 0.9 }], byScenario: {}, timeEffect: 0, confidence: 'medium' };
+  for (const keep of [true, false]) {
+    const text = buildInsights({ ...old, keep }).map((i) => i.title + i.text).join(' ');
+    assert.ok(!/NaN|undefined/.test(text), text);
+  }
 });

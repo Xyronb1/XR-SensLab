@@ -10,13 +10,14 @@
 //      ve overshoot / undershoot oranları
 //    - Takipte hız kazancı (crosshair hızı / hedef hızı) ve önde/geride kalma (ms)
 //    Pozitif bias = "sens hızlı geliyor" (hedefi geçiyor / önden gidiyor).
-// 3) Oturum analizi: puanlar senaryo içinde log-z'ye çevrilir, oyun ağırlıklarıyla
-//    x = ln(sens çarpanı) üzerine ikinci derece WLS eğrisi oturtulur; ısınma/yorulma
-//    etkisi zaman ortak değişkeniyle (t, t^2) ayıklanır. Tepe noktası (önce global,
-//    sonra tepe çevresinde yerel parabol) performans optimumudur; mevcut sens
-//    zayıf önsel olarak katılır. Bias nötr noktası sadece teşhis içindir. Güven aralığı tabakalı bootstrap ile hesaplanır.
+// 3) Oturum analizi: puanların logaritması, oyun ağırlıklarıyla ortak bir performans eğrisine
+//    (Bayesçi Gauss süreci, bkz. estimator.js) oturtulur. Isınma/yorulma, blok etkisi ve
+//    aykırı koşular aynı modelde ayıklanır. Öneri eğrinin tepesidir; güven aralığı, eğrinin
+//    olası şekillerinden çekilen örneklerin tepe noktalarından gelir. Bias nötr noktası
+//    sadece teşhis içindir.
 
-import { wrapDeg, mean, median, quantile, stdev, clamp, makeRng } from './util.js';
+import { wrapDeg, mean, median, clamp } from './util.js';
+import { fitCurve, decide, gridIndex, nextSens, curvePeak } from './estimator.js';
 
 export const IDEAL_PRIMARY_RATIO = 0.95;
 const DEG = Math.PI / 180;
@@ -395,7 +396,7 @@ function trimmedMean(arr, frac) {
 /** Tek bir koşuyu puanlar ve teşhis metriklerini çıkarır. */
 export function analyzeRun(run) {
   const kind = SCENARIO_KIND[run.scenario];
-  const base = { id: run.id, scenario: run.scenario, kind, mult: run.mult, phase: run.phase, order: run.order, tNorm: run.tNorm };
+  const base = { id: run.id, scenario: run.scenario, kind, mult: run.mult, phase: run.phase, order: run.order, tNorm: run.tNorm, block: run.block, dur: run.duration };
   if (kind === 'click') {
     const m = summarizeClickTrials(run.trials || [], run.warmupTrials ?? 3);
     const score = m.tp * Math.pow(m.acc, 1.5);
@@ -508,73 +509,6 @@ export function wls(rows, ridge = 1e-6) {
 // Oturum analizi
 // ---------------------------------------------------------------------------
 
-/** Senaryo içinde log-puanları z'ye çevirir. */
-function zScores(items) {
-  const byS = {};
-  for (const it of items) (byS[it.scenario] ||= []).push(it);
-  const out = [];
-  for (const s of Object.keys(byS)) {
-    const arr = byS[s];
-    if (arr.length < 3) continue;
-    const logs = arr.map((a) => Math.log(a.score));
-    const mu = mean(logs);
-    const sd = stdev(logs);
-    if (!(sd > 1e-9)) continue;
-    arr.forEach((a, i) => out.push({ ...a, z: (logs[i] - mu) / sd }));
-  }
-  return out;
-}
-
-/**
- * Ağırlıklı parabol oturtma. center verilirse noktalar ona uzaklıkla Gauss
- * çekirdeğiyle ağırlıklanır (yerel parabol): performans eğrisi asimetrik
- * olduğundan (hızlı tarafta isabet çöküşü) global parabol tepeyi kaydırır.
- */
-function perfFit(items, weights, useT2, center = null, bw = LOCAL_BW) {
-  const zs = zScores(items);
-  if (zs.length < 6) return null;
-  // Parabol için en az 3 farklı sens gerekir (bootstrap örneğinde de)
-  if (new Set(zs.map((z) => z.x.toFixed(4))).size < 3) return null;
-  const counts = {};
-  for (const z of zs) counts[z.scenario] = (counts[z.scenario] || 0) + 1;
-  const wTot = Object.keys(counts).reduce((s, k) => s + (weights[k] || 0), 0);
-  if (!(wTot > 0)) return null;
-  const rows = [];
-  for (const z of zs) {
-    const k = center == null ? 1 : Math.exp(-0.5 * ((z.x - center) / bw) ** 2);
-    const w = (((weights[z.scenario] || 0) / wTot) / counts[z.scenario]) * zs.length * k;
-    if (!(w > 0) || k < 0.05) continue; // pencere dışı noktalar destek sayılmasın
-    const f = [1, z.x, z.x * z.x, z.t];
-    if (useT2) f.push(z.t * z.t);
-    rows.push({ f, y: z.z, w, x: z.x });
-  }
-  if (rows.length < 6 || new Set(rows.map((r) => r.x.toFixed(4))).size < 3) return null;
-  const fit = wls(rows);
-  if (!fit) return null;
-  return { ...fit, zs };
-}
-
-const LOCAL_BW = 0.6;
-const LOCAL_ITERS = 2;
-
-/** Global parabolden başlayıp tepe çevresinde yerel parabolle iyileştirir. */
-function localPerfFit(items, weights, useT2, xmin, xmax, ext) {
-  let fit = perfFit(items, weights, useT2);
-  if (!fit) return null;
-  let v = vertexOf(fit.beta, xmin, xmax, ext);
-  // Global eğri içbükey değilse tepe sınırdadır; tek taraflı veriyle yerel fit sahte tepe üretebilir.
-  if (!v.concave) return { fit, v };
-  for (let i = 0; i < LOCAL_ITERS; i++) {
-    const f2 = perfFit(items, weights, useT2, v.x);
-    if (!f2) break;
-    const v2 = vertexOf(f2.beta, xmin, xmax, ext);
-    if (!v2.concave || Math.abs(v2.x - v.x) > LOCAL_BW) break; // yerel veri yetmiyor / sıçrama
-    fit = f2;
-    v = v2;
-  }
-  return { fit, v };
-}
-
 function biasFit(items, weights) {
   const ok = items.filter((i) => Number.isFinite(i.bias));
   if (ok.length < 5) return null;
@@ -594,172 +528,140 @@ function biasFit(items, weights) {
   return { c0, c1, se1, tStat: se1 > 0 ? c1 / se1 : 0 };
 }
 
-function vertexOf(beta, xmin, xmax, ext) {
-  const b1 = beta[1];
-  const b2 = beta[2];
-  const lo = xmin - ext;
-  const hi = xmax + ext;
-  if (b2 < -1e-4) {
-    const xv = -b1 / (2 * b2);
-    return { x: clamp(xv, lo, hi), concave: xv >= lo && xv <= hi, clampedRaw: xv };
-  }
-  // İçbükey değil: test edilen aralıkta en yüksek tahmini al.
-  let best = xmin;
-  let bestY = -Infinity;
-  for (let i = 0; i <= 60; i++) {
-    const x = xmin + ((xmax - xmin) * i) / 60;
-    const y = b1 * x + b2 * x * x;
-    if (y > bestY) {
-      bestY = y;
-      best = x;
-    }
-  }
-  return { x: best, concave: false, clampedRaw: best };
+/** Test edilen aralığın bu kadar dışına (ln sens) öneri taşabilir. */
+const EXTRAPOLATE = 0.15;
+/** Aday senslerin sınırı: mevcut sensin ~0.4-2.5 katı. */
+const SEARCH = Math.log(2.5);
+
+function toItems(runResults) {
+  return runResults
+    .filter((r) => r.valid && r.phase !== 'warmup' && r.score > 0 && r.mult > 0)
+    .map((r) => ({ ...r, x: Math.log(r.mult), t: r.tNorm ?? 0 }));
+}
+
+const toRows = (items) => items.map((i) => ({ x: i.x, s: i.scenario, y: Math.log(i.score), t: i.t, block: i.block ?? `${i.phase}:${i.mult}`, dur: i.dur }));
+
+/** Analiz için yeterli veri var mı? (en az 3 farklı sens ve 8 geçerli koşu) */
+export function hasEnoughData(runResults) {
+  const items = toItems(runResults);
+  return items.length >= 8 && new Set(items.map((i) => i.x.toFixed(4))).size >= 3;
+}
+
+/**
+ * Test sürerken: sıradaki blokta denenecek sens ve sonucun netleşip netleşmediği.
+ * block: { scenarios, dur, t }, dönen: { mult, regret } (regret: öneride kalan beklenen kayıp, ln)
+ */
+export function planNextBlock(runResults, weights, block, { seed = 1, lastMult = null } = {}) {
+  const items = toItems(runResults);
+  const curve = hasEnoughData(runResults) ? fitCurve(toRows(items), weights, { lo: -SEARCH, hi: SEARCH }) : null;
+  if (!curve) return { mult: 1, regret: Infinity };
+  const x = nextSens(curve, block, { avoid: lastMult ? [Math.log(lastMult)] : [], minGap: 0.06, seed });
+  const d = decide(curve, { samples: 300, seed });
+  return { mult: Math.exp(x ?? curvePeak(curve)), regret: d ? d.regret : Infinity };
 }
 
 /**
  * Tüm oturumu çözümler.
- * runs: analyzeRun çıktıları (score, bias, mult, scenario, tNorm, phase)
+ * runs: analyzeRun çıktıları (score, bias, mult, scenario, tNorm, block, phase)
  * weights: { scenario: ağırlık }
  */
 export function analyzeSession(runResults, weights, opts = {}) {
-  const priorSigma = opts.priorSigma ?? 0.35;
-  const B = opts.bootstrap ?? 400;
-  const rng = makeRng(opts.seed ?? 12345);
-  const items = runResults
-    .filter((r) => r.valid && r.phase !== 'warmup' && r.score > 0 && r.mult > 0)
-    .map((r) => ({ ...r, x: Math.log(r.mult), t: r.tNorm ?? 0 }));
-
+  const items = toItems(runResults);
   const result = {
     ok: false,
     reason: '',
     nRuns: items.length,
     multsTested: [...new Set(items.map((i) => +i.mult.toFixed(4)))].sort((a, b) => a - b),
   };
-  if (items.length < 8 || result.multsTested.length < 3) {
+  if (!hasEnoughData(runResults)) {
     result.reason = 'Yeterli veri yok (en az 3 farklı sens ve 8 geçerli koşu gerekir).';
     return result;
   }
   const xs = items.map((i) => i.x);
   const xmin = Math.min(...xs);
   const xmax = Math.max(...xs);
-  const ext = 0.1;
-  const useT2 = items.length >= 16;
-
-  const lf = localPerfFit(items, weights, useT2, xmin, xmax, ext);
-  if (!lf) {
+  const lo = Math.min(xmin - EXTRAPOLATE, 0);
+  const hi = Math.max(xmax + EXTRAPOLATE, 0);
+  const curve = fitCurve(toRows(items), weights, { lo, hi });
+  const d = curve && decide(curve, { samples: opts.samples ?? 1500, seed: opts.seed ?? 12345 });
+  if (!d) {
     result.reason = 'Performans eğrisi oturtulamadı.';
     return result;
   }
-  const { fit, v } = lf;
   const bias = biasFit(items, weights);
-  const xBias = bias && bias.c1 > 0 && bias.tStat > 2 ? clamp(-bias.c0 / bias.c1, xmin - ext, xmax + ext) : null;
+  const xBias = bias && bias.c1 > 0 && bias.tStat > 2 ? clamp(-bias.c0 / bias.c1, lo, hi) : null;
 
-  // Tabakalı bootstrap
-  const byS = {};
-  for (const it of items) (byS[it.scenario] ||= []).push(it);
-  const bootP = [];
-  const bootB = [];
-  for (let b = 0; b < B; b++) {
-    const sample = [];
-    for (const s of Object.keys(byS)) {
-      const arr = byS[s];
-      for (let k = 0; k < arr.length; k++) sample.push(arr[Math.floor(rng() * arr.length)]);
-    }
-    const f = localPerfFit(sample, weights, useT2, xmin, xmax, ext);
-    if (f) bootP.push(f.v.x);
-    if (xBias !== null) {
-      const bf = biasFit(sample, weights);
-      // Zayıf eğimli örnekler sınırda yığılıp aralığı şişirmesin
-      if (bf && bf.c1 > 0 && bf.tStat > 1) bootB.push(clamp(-bf.c0 / bf.c1, xmin - ext, xmax + ext));
-    }
-  }
-  const robustSd = (arr) => (arr.length > 20 ? (quantile(arr, 0.84) - quantile(arr, 0.16)) / 2 : 0.2);
-  let sigP = Math.max(robustSd(bootP), 0.03);
-  if (!v.concave) sigP = Math.max(sigP, 0.12);
-  const xP = bootP.length > 20 ? 0.5 * v.x + 0.5 * median(bootP) : v.x;
-
-  let num = xP / (sigP * sigP);
-  let den = 1 / (sigP * sigP);
-  // His dengesi noktası (overshoot = undershoot) öneriye katılmaz: simülasyon
-  // doğrulamasında bu nokta optimumu değil alışkanlığı (kas hafızasını) ölçtü ve
-  // takipte yön dönüşü sonrası yakalama yüzünden sistematik olarak aşağı kaydı.
-  // Sadece teşhis için raporlanır; opts.useBias eski birleşik davranışı açar.
-  let sigB = null;
-  if (xBias !== null) {
-    sigB = Math.max(2 * robustSd(bootB), 0.08);
-    if (opts.useBias) {
-      num += xBias / (sigB * sigB);
-      den += 1 / (sigB * sigB);
-    }
-  }
-  den += 1 / (priorSigma * priorSigma); // önsel: mevcut sens (x = 0)
-  const xF = clamp(num / den, xmin - ext, xmax + ext);
-  const sigF = Math.sqrt(1 / den);
-
-  // Rahat aralık: eğrinin tepeden 0.1 z içinde kaldığı bölge
-  const pred = (x) => fit.beta[1] * x + fit.beta[2] * x * x;
-  let comfort = null;
-  if (v.concave) {
-    const top = pred(v.x);
-    let lo = v.x;
-    let hi = v.x;
-    while (lo > xmin - ext && top - pred(lo - 0.005) <= 0.1) lo -= 0.005;
-    while (hi < xmax + ext && top - pred(hi + 0.005) <= 0.1) hi += 0.005;
-    comfort = [Math.exp(lo), Math.exp(hi)];
-  }
-
-  // Beklenen kazanç: eğriye göre önerinin mevcut sense üstünlüğü (z). Güven aralığı mevcut
-  // sensi kapsıyor ve kazanç rahat bölge eşiğinin (0.1 z) altındaysa "net fark yok" denir.
-  const gainZ = pred(xF) - pred(0);
-  const ciLo = xF - 1.2816 * sigF;
-  const ciHi = xF + 1.2816 * sigF;
-  const keep = ciLo <= 0 && ciHi >= 0 && gainZ < 0.1;
+  // Rahat bölge: ortalama eğrinin tepeye %1'den yakın olduğu kesintisiz aralık
+  const top = gridIndex(curve, d.x);
+  let a = top;
+  let b = top;
+  while (a > 0 && curve.mean[top] - curve.mean[a - 1] <= COMFORT_LOSS) a--;
+  while (b < curve.xs.length - 1 && curve.mean[top] - curve.mean[b + 1] <= COMFORT_LOSS) b++;
 
   Object.assign(result, {
     ok: true,
-    keep,
-    gainZ,
-    multFinal: Math.exp(xF),
-    xFinal: xF,
-    sigmaFinal: sigF,
-    ci80: [Math.exp(xF - 1.2816 * sigF), Math.exp(xF + 1.2816 * sigF)],
-    confidence: sigF < 0.045 ? 'high' : sigF < 0.09 ? 'medium' : 'low',
-    perf: { mult: Math.exp(xP), sigma: sigP, concave: v.concave, beta: fit.beta, rawVertex: Math.exp(v.clampedRaw) },
-    bias: bias ? { mult: xBias !== null ? Math.exp(xBias) : null, sigma: sigB, c0: bias.c0, c1: bias.c1, tStat: bias.tStat } : null,
-    timeEffect: fit.beta[3] + (useT2 ? fit.beta[4] : 0), // baştan sona net değişim
-    comfort,
+    // Fark önemsizse ya da işareti belirsizse sens değiştirmeye değmez
+    keep: d.gain < KEEP_GAIN || d.pBetter < 0.75,
+    gain: d.gain,
+    gainRange: [d.gainLo, d.gainHi],
+    pBetter: d.pBetter,
+    regret: d.regret,
+    multFinal: Math.exp(d.x),
+    xFinal: d.x,
+    sigmaFinal: d.sd,
+    ci80: [Math.exp(d.lo), Math.exp(d.hi)],
+    confidence: d.regret < 0.006 ? 'high' : d.regret < 0.018 ? 'medium' : 'low',
+    perf: { mult: Math.exp(d.x), sigma: d.sd, concave: top > 0 && top < curve.xs.length - 1 },
+    bias: bias ? { mult: xBias !== null ? Math.exp(xBias) : null, c0: bias.c0, c1: bias.c1, tStat: bias.tStat } : null,
+    timeEffect: curve.time[0], // baştan sona net değişim (ln puan)
+    comfort: [Math.exp(curve.xs[a]), Math.exp(curve.xs[b])],
     range: [Math.exp(xmin), Math.exp(xmax)],
+    curve: thinCurve(curve, top),
   });
-  result.byMult = aggregateByMult(fit.zs, items);
-  result.byScenario = perScenario(fit.zs, xmin, xmax, ext);
+  result.byMult = aggregateByMult(items, curve, top);
+  result.byScenario = perScenario(curve);
   return result;
+}
+
+const COMFORT_LOSS = 0.01;
+const KEEP_GAIN = 0.01;
+
+/** Grafik için eğri: tepeye göre performans farkı (ln) ve ±1 standart sapma. */
+function thinCurve(curve, top) {
+  const out = [];
+  const step = Math.max(1, Math.round(curve.xs.length / 60));
+  for (let i = 0; i < curve.xs.length; i += step) {
+    const v = curve.cov[i][i] + curve.cov[top][top] - 2 * curve.cov[i][top];
+    out.push([+curve.xs[i].toFixed(4), +(curve.mean[i] - curve.mean[top]).toFixed(5), +Math.sqrt(Math.max(0, v)).toFixed(5)]);
+  }
+  return out;
 }
 
 function multKey(m) {
   return +m.toFixed(3);
 }
 
-/** Her çarpan için ortalama z ve teşhis metrikleri (grafik ve yorumlar için). */
-function aggregateByMult(zs, items) {
+/** Her çarpan için ölçülen performans (tepeye göre) ve teşhis metrikleri. */
+function aggregateByMult(items, curve, top) {
   const groups = new Map();
-  const zById = new Map(zs.map((z) => [z.id, z.z]));
-  for (const it of items) {
+  items.forEach((it, i) => {
     const k = multKey(it.mult);
     if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push(it);
-  }
+    groups.get(k).push({ ...it, rel: curve.adjusted[i] - curve.mean[top], w: curve.W[it.scenario] * curve.robust[i] });
+  });
   const out = [];
   for (const [k, arr] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
-    const z = arr.map((a) => zById.get(a.id)).filter((v) => Number.isFinite(v));
     const clicks = arr.filter((a) => a.kind === 'click' || a.kind === 'spray');
     const tracks = arr.filter((a) => a.kind === 'track');
     const fin = (vals) => vals.filter((v) => Number.isFinite(v));
+    const wSum = arr.reduce((s, a) => s + a.w, 0);
+    const rel = arr.reduce((s, a) => s + a.w * a.rel, 0) / wSum;
+    const varSum = arr.reduce((s, a) => s + (a.w / wSum) ** 2 * (a.rel - rel) ** 2, 0);
     out.push({
       mult: k,
       n: arr.length,
-      z: z.length ? mean(z) : NaN,
-      zSe: z.length > 1 ? stdev(z) / Math.sqrt(z.length) : NaN,
+      rel,
+      relSe: arr.length > 1 ? Math.sqrt((varSum * arr.length) / (arr.length - 1)) : NaN,
       overRate: mean(fin(clicks.map((a) => a.metrics.overRate))),
       underRate: mean(fin(clicks.map((a) => a.metrics.underRate))),
       ratio: mean(fin(clicks.map((a) => a.metrics.ratio))),
@@ -776,25 +678,13 @@ function aggregateByMult(zs, items) {
   return out;
 }
 
-/** Senaryo bazında eğri (z = a + b x + c x^2 + d t) ve en iyi çarpan. */
-function perScenario(zs, xmin, xmax, ext) {
-  const byS = {};
-  for (const z of zs) (byS[z.scenario] ||= []).push(z);
+/** Senaryo bazında en iyi çarpan (o senaryonun kendi eğrisinin tepesi). */
+function perScenario(curve) {
   const out = {};
-  for (const [s, arr] of Object.entries(byS)) {
-    const distinct = new Set(arr.map((a) => a.x.toFixed(3))).size;
-    const points = arr.map((a) => ({ mult: a.mult, z: a.z, score: a.score }));
-    let best = null;
-    let beta = null;
-    if (distinct >= 3 && arr.length >= 5) {
-      const f = wls(arr.map((a) => ({ f: [1, a.x, a.x * a.x, a.t], y: a.z, w: 1 })));
-      if (f) {
-        beta = f.beta;
-        const v = vertexOf(f.beta, xmin, xmax, ext);
-        best = { mult: Math.exp(v.x), concave: v.concave };
-      }
-    }
-    out[s] = { points, best, beta, n: arr.length };
+  for (const [s, f] of Object.entries(curve.byScenario)) {
+    let i = 0;
+    for (let k = 1; k < f.length; k++) if (f[k] > f[i]) i = k;
+    out[s] = { best: { mult: Math.exp(curve.xs[i]), concave: i > 0 && i < f.length - 1 }, n: curve.rows.filter((r) => r.s === s).length };
   }
   return out;
 }
@@ -817,6 +707,7 @@ function nearestRow(byMult, m) {
 }
 
 const pct = (v) => `%${Math.round(v * 100)}`;
+const pct1 = (v) => `%${(v * 100).toFixed(1).replace('.', ',')}`;
 
 /** Sonuç ekranındaki açıklamaları üretir. */
 export function buildInsights(res, scenarioNames) {
@@ -826,13 +717,14 @@ export function buildInsights(res, scenarioNames) {
   const rec = nearestRow(res.byMult, res.multFinal);
   const change = res.multFinal - 1;
 
-  if (Math.abs(change) < 0.03) {
-    list.push({ tone: 'good', title: 'Mevcut sensin zaten yerinde', text: 'Performans eğrinin tepesi şu anki sensine çok yakın. Değiştirmen gerekmiyor; küçük oynamalar sonucu belirgin değiştirmiyor.' });
+  const measured = Number.isFinite(res.gain); // 1.3 öncesi kayıtlarda yüzde kazanç yok
+  if (res.keep) {
+    list.push({ tone: 'good', title: 'Mevcut sensin zaten yerinde', text: `Eğrinin tepesiyle şu anki sensin arasındaki ölçülen fark ${measured ? pct1(res.gain) : 'çok küçük'}. Bu kadar küçük bir fark için alışkanlığını bozmana değmez.` });
   } else {
     list.push({
       tone: 'info',
       title: change > 0 ? 'Biraz daha hızlı sens sana daha iyi oturuyor' : 'Biraz daha yavaş sens sana daha iyi oturuyor',
-      text: `Performans eğrin ${change > 0 ? 'yukarı' : 'aşağı'} yönde zirve yapıyor: önerilen değer mevcut sensinin ${pct(Math.abs(change))} ${change > 0 ? 'üstünde' : 'altında'}.`,
+      text: `Performans eğrin ${change > 0 ? 'yukarı' : 'aşağı'} yönde zirve yapıyor: önerilen değer mevcut sensinin ${pct(Math.abs(change))} ${change > 0 ? 'üstünde' : 'altında'}.${measured ? ` Beklenen kazanç ${pct1(res.gain)}, daha iyi olma ihtimali ${pct(res.pBetter)}.` : ''}`,
     });
   }
 
@@ -874,9 +766,9 @@ export function buildInsights(res, scenarioNames) {
     }
   }
 
-  if (res.timeEffect > 0.4) {
+  if (res.timeEffect > 0.04) {
     list.push({ tone: 'info', title: 'Test boyunca ısındın', text: 'Puanların zamanla belirgin arttı. Bu ısınma etkisi hesaptan ayıklandı, yani sonuç sıradaki sensin "şanslı" olmasına bağlı değil.' });
-  } else if (res.timeEffect < -0.4) {
+  } else if (res.timeEffect < -0.04) {
     list.push({ tone: 'info', title: 'Sona doğru yorulma görüldü', text: 'Puanların zamanla düştü. Yorulma etkisi hesaptan ayıklandı; yine de bir dahaki testte molaları uzun tutabilirsin.' });
   }
 

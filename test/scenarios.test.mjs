@@ -57,7 +57,7 @@ for (const game of GAME_ORDER) {
   });
 }
 
-test('hızlı plan: süre 10-13 dk, en önemli 4 senaryo her sensle, molasız hassas tarama', async () => {
+test('hızlı plan: süre 10-13 dk, en önemli 4 senaryo her sensle, mola yok', async () => {
   const { buildPlan, estimateDuration, scenariosByWeight } = await import('../src/js/protocol.js');
   for (const game of GAME_ORDER) {
     const plan = buildPlan(game, 'quick', 5);
@@ -67,7 +67,7 @@ test('hızlı plan: süre 10-13 dk, en önemli 4 senaryo her sensle, molasız ha
     const sweep = plan.steps.filter((st) => st.type === 'block' && st.phase === 'sweep');
     assert.equal(sweep.length, 5);
     for (const st of sweep) assert.deepEqual([...st.scenarios].sort(), [...top4].sort(), 'her sens bloğunda 4 senaryonun hepsi');
-    assert.equal(plan.steps.filter((s) => s.multRef?.kind === 'refine').length, 3);
+    assert.equal(plan.steps.filter((s) => s.multRef?.kind === 'adapt').length, 3);
     assert.ok(!plan.steps.some((s) => s.type === 'break'), 'hızlı testte mola yok');
   }
 });

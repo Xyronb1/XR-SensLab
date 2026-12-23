@@ -86,3 +86,18 @@ test('uyarıdan sonra "devam" seçilir ve oyuncu oynamaya başlarsa koşular say
   assert.ok(log.alerts.length >= 1);
   assert.ok(out.results.length >= 20, `sayılan koşu ${out.results.length}`);
 });
+
+test('uyarlanır test: sensler sonuca göre seçilir, netleşince kalan bloklar atlanır', async () => {
+  const { runSession } = await import('./sim/headless.mjs');
+  let settled = 0;
+  for (const seed of [1, 2, 3]) {
+    const { out, sess } = await runSession({ game: 'cs2', lengthId: 'long', baseSens: 1.3, seed, yaw: 0.022 });
+    const adapt = out.results.filter((r) => r.phase === 'adapt');
+    assert.ok(adapt.every((r) => r.mult >= 0.39 && r.mult <= 2.51), 'aday sens sınırlar içinde');
+    if (out.settled) {
+      settled++;
+      assert.ok(out.results.length < sess.totalRuns, 'netleşen test daha kısa sürer');
+    } else assert.equal(out.results.length, sess.totalRuns);
+  }
+  assert.ok(settled >= 1, 'tutarlı oyuncuda uzun test erken netleşmeli');
+});

@@ -24,6 +24,14 @@ const DEG = Math.PI / 180;
 const mj = (s) => (s <= 0 ? 0 : s >= 1 ? 1 : 10 * s ** 3 - 15 * s ** 4 + 6 * s ** 5);
 export const silentSfx = new Proxy({}, { get: () => () => {} });
 
+/** Sanal oyuncu tipleri: tek tip oyuncuya göre ayar yapıp kendimizi kandırmamak için. */
+export const PROFILES = {
+  orta: {},
+  titrek: { tremor: 1.9 },
+  bilek: { pad: 130, slow: 1.25 },
+  daginik: { noise: 1.7, tremor: 1.2 },
+};
+
 export function makeHeadlessEngine() {
   const e = new Engine(null);
   e.simT = 1000;
@@ -42,6 +50,11 @@ export class SimPlayer {
     this.rng = makeRng(o.seed);
     this.residual = o.residual ?? 0.15;
     this.fatigue = o.fatigue || (() => 1);
+    // Oyuncu tipi (varsayılanlar 1 = orta seviye oyuncu)
+    this.tremor = o.tremor ?? 1; // el titremesi
+    this.noise = o.noise ?? 1; // hareket gürültüsü
+    this.slow = o.slow ?? 1; // el hızı (büyük = yavaş)
+    this.pad = o.pad ?? 280; // tek hamlede kullanılan alan (mm)
     this.sc = null;
   }
 
@@ -110,22 +123,22 @@ export class SimPlayer {
     const h = D / (deg * this.cpm); // el mesafesi (mm)
     const fat = this.fatigue();
     const g = Math.pow(deg / this.habitDeg, this.residual) * (1 + 0.015 * this.gauss());
-    const tremA = 0.15 * this.cpm * deg;
+    const tremA = 0.15 * this.tremor * this.cpm * deg;
     const ux = D > 1e-6 ? (dy * cosP) / D : 1;
     const uy = D > 1e-6 ? dp / D : 0;
-    const along = (0.06 * D + tremA) * fat * this.gauss();
-    const perp = (0.03 * D + tremA) * fat * this.gauss();
+    const along = (0.06 * this.noise * D + tremA) * fat * this.gauss();
+    const perp = (0.03 * this.noise * D + tremA) * fat * this.gauss();
     const ex = dy * cosP * g + along * ux - perp * uy;
     const ey = dp * g + along * uy + perp * ux;
-    let T = 0.065 + 0.0195 * Math.sqrt(Math.max(0, h));
-    const lifts = Math.max(0, Math.ceil(h / 280) - 1);
+    let T = 0.065 + 0.0195 * this.slow * Math.sqrt(Math.max(0, h));
+    const lifts = Math.max(0, Math.ceil(h / this.pad) - 1);
     T += lifts * 0.28;
     this.move = { t0: t, T, fy: e.yaw, fp: e.pitch, dy: ex / cosP, dp: ey };
     this.state = 'moving';
   }
 
   clickJitter(e) {
-    const a = 0.12 * this.cpm * e.degX * this.fatigue();
+    const a = 0.12 * this.tremor * this.cpm * e.degX * this.fatigue();
     e.yaw += a * this.gauss();
     e.pitch += a * this.gauss();
   }
@@ -235,20 +248,20 @@ export class SimPlayer {
     let hy = cy / k;
     let hp = cp / k;
     const hs = Math.hypot(hy, hp);
-    const hmax = 1200;
+    const hmax = 1200 / this.slow;
     if (hs > hmax) {
       hy *= hmax / hs;
       hp *= hmax / hs;
     }
     // hıza bağlı gürültü (OU, 60 ms)
     const fat = this.fatigue();
-    const sd = (0.6 + 0.12 * Math.hypot(hy, hp)) * fat;
+    const sd = (0.6 + 0.12 * Math.hypot(hy, hp)) * this.noise * fat;
     const a = Math.exp(-DT / 0.06);
     const b = Math.sqrt(1 - a * a) * sd;
     this.ou[0] = a * this.ou[0] + b * this.gauss();
     this.ou[1] = a * this.ou[1] + b * this.gauss();
     // titreme (pozisyon, 30 ms)
-    const tremSd = 0.22 * k * fat;
+    const tremSd = 0.22 * this.tremor * k * fat;
     const a2 = Math.exp(-DT / 0.03);
     const b2 = Math.sqrt(1 - a2 * a2) * tremSd;
     const oy = this.trem[0];
@@ -286,12 +299,13 @@ export function playRun(e, player, id, { game, duration, seed, mult = 1, phase =
  * Tam test oturumunu gerçek TestSession ile koşturur.
  * player.habitDeg = oyuncunun mevcut sensi (derece/count)
  */
-export async function runSession({ game, lengthId, baseSens, dpi = 800, seed, yaw }) {
+export async function runSession({ game, lengthId, baseSens, dpi = 800, seed, yaw, profile = {} }) {
   const e = makeHeadlessEngine();
   const plan = buildPlan(game, lengthId, seed);
   const settings = { game, sens: { [game]: baseSens }, sensY: { fortnite: baseSens } };
   let sess = null;
   const player = new SimPlayer({
+    ...profile,
     dpi,
     habitDeg: yaw * baseSens,
     seed: seed * 31 + 7,

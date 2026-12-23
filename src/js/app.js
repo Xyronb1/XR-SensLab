@@ -1,10 +1,8 @@
 // XR SensLab arayüzü: menüler, test akışı kartları, sonuç ve geçmiş ekranları.
-import { Engine } from './engine.js';
 import { sfx } from './audio.js';
 import { GAMES, GAME_ORDER, convertSens, formatSens, roundSens, validateSens, visualVfov, countsPer360, degPerCount } from './games.js';
 import { LENGTHS, SCENARIO_META, ALL_MODES, GAME_TRAINING, WEAPON_MODES, PISTOL_MODES, GAME_WEIGHTS, scenariosByWeight, buildPlan, estimateDuration, countRuns } from './protocol.js';
 import { WEAPONS, GAME_WEAPONS, GAME_PISTOLS } from './weapons.js';
-import { TestSession, TrainingSession } from './session.js';
 import { buildInsights } from './analysis.js';
 import { loadSettings, saveSettings, loadHistory, addHistory, deleteHistory } from './store.js';
 import { drawChart } from './charts.js';
@@ -17,13 +15,14 @@ const XH_COLORS = [
   ['Pembe', '#ff4fd8'], ['Kırmızı', '#ff2b2b'], ['Turuncu', '#ff9a1f'], ['Mor', '#a66bff'],
   ['Beyaz', '#ffffff'], ['Açık mavi', '#7fb8ff'],
 ];
-// Hızlı (10 dk) testin hata payı uyarısı: değerler simülasyon doğrulamasından (npm run validate).
-const QUICK_NOTE = 'Koşular kısa olduğu için sonuç bir tahmindir. Simülasyon doğrulamasında (4 oyun, mevcut sensi optimumdan çok uzak oyuncular dahil) öneri gerçek en iyi sensten ortalama ~%13 saptı (orta testte ~%5). Güven aralığı genişse veya sonuç mevcut sensinden çok farklıysa, kesin karar vermeden önce Orta testi yap.';
+// Hızlı testin hata payı: değerler simülasyon doğrulamasından (npm run validate).
+const QUICK_NOTE = 'Koşular kısa olduğu için sonuç bir ilk tahmindir. Simülasyonda önerilen sens gerçek en iyiden tipik olarak ~%14 saptı (Uzun testte ~%6). Aralık genişse ya da öneri mevcut sensinden çok uzaksa kararını Orta testle ver.';
 let settings = loadSettings();
-const engine = new Engine(document.getElementById('gl'), document.getElementById('xh'), document.getElementById('indicator'));
+// 3D motor menüde gerekmez: menü çizildikten sonra arka planda yüklenir (bkz. loadPlay).
+let engine = null;
+let play = null;
 let session = null;
 let currentView = 'home';
-let ambient = [];
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -38,20 +37,24 @@ const stageCard = $('#stageCard');
 function applySettings() {
   const g = GAMES[settings.game];
   document.documentElement.style.setProperty('--game', g.accent);
+  renderProfileChip();
+  sfx.volume = Number(settings.volume);
+  if (!engine) return;
   engine.setView({ vfov: visualVfov(settings), stretch: settings.game === 'cs2' && settings.cs2Stretch });
   engine.setCrosshair(settings.crosshair);
   engine.targetColor = settings.targetColor;
   engine.showFps = settings.showFps;
   engine.setWeaponVisible(settings.showWeapon !== false);
-  sfx.volume = Number(settings.volume);
-  renderProfileChip();
 }
 
 let saveTimer = null;
 function persist() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => saveSettings(settings), 150);
-  applySettings();
+  saveTimer = setTimeout(() => {
+    saveSettings(settings);
+    applySettings();
+  }, 150);
+  renderProfileChip();
 }
 
 function currentSens() {
@@ -74,10 +77,10 @@ function renderProfileChip() {
   const s = formatSens(settings.game, currentSens());
   $('#profileChip').innerHTML = `<span class="g">${esc(g.name.toUpperCase())}</span><b>${esc(s)}${settings.game === 'fortnite' ? ` <span style="color:var(--muted);font-size:12px">Y ${esc(formatSens('fortnite', currentSensY()))}</span>` : ''}</b>`;
   const rs = $('#rawStatus');
-  if (engine.rawInput === true) {
+  if (engine?.rawInput === true) {
     rs.className = 'raw-status ok';
     rs.innerHTML = '<span class="dot"></span>Ham giriş aktif: Windows ivmesi ve imleç hızı devre dışı.';
-  } else if (engine.rawInput === false) {
+  } else if (engine?.rawInput === false) {
     rs.className = 'raw-status bad';
     rs.innerHTML = '<span class="dot"></span>Ham giriş desteklenmedi. Windows "İşaretçi hassasiyetini artır" kapalı ve imleç hızı 6/11 olmalı.';
   } else {
@@ -86,23 +89,23 @@ function renderProfileChip() {
   }
 }
 
-// ---------------------------------------------------------------- menü arka planı
-function setAmbient(on) {
-  for (const m of ambient) engine.remove(m);
-  ambient = [];
-  if (!on) return;
-  // Menüde 3D döngü durur; arka plan tek kare olarak çizilir (GPU/CPU boşta).
-  engine.yaw = 18;
-  engine.pitch = 6;
-  const pts = [[-30, 8, 18], [-12, 14, 20], [5, 4, 17], [22, 12, 19], [40, 2, 18], [60, 10, 20], [-55, 3, 18], [95, 7, 20], [140, 12, 19], [-120, 6, 18], [180, 9, 20], [-160, 14, 19]];
-  for (const [yaw, pitch, d] of pts) {
-    const m = engine.makeSphere(0.45);
-    const y = (yaw * Math.PI) / 180;
-    const p = (pitch * Math.PI) / 180;
-    m.position.set(Math.sin(y) * Math.cos(p) * d, Math.sin(p) * d, -Math.cos(y) * Math.cos(p) * d);
-    ambient.push(m);
-  }
-  engine.pause();
+// ---------------------------------------------------------------- oyun motoru
+/** Motoru ve test kodunu (three.js dahil) bir kez yükler. */
+function loadPlay() {
+  play ??= Promise.all([import('./engine.js'), import('./session.js')]).then(([e, s]) => {
+    engine = new e.Engine($('#gl'), $('#xh'), $('#indicator'));
+    engine.onHudTick = onHudTick;
+    engine.onFlash = onFlash;
+    engine.onLockChange = (locked) => {
+      if (!locked && session) session.onLockLost();
+    };
+    applySettings();
+    return s;
+  }).catch((err) => {
+    play = null; // bir sonraki denemede yeniden yüklensin
+    throw err;
+  });
+  return play;
 }
 
 // ---------------------------------------------------------------- navigasyon
@@ -114,8 +117,10 @@ function go(name, arg) {
   view.innerHTML = '';
   const wrap = document.createElement('div');
   wrap.className = 'view-enter';
-  view.appendChild(wrap);
+  // Animasyon bitince sınıf kalkar: aynı ekran içi güncellemeler tekrar oynatmaz
+  setTimeout(() => wrap.classList.remove('view-enter'), 700);
   fn(wrap, arg);
+  view.appendChild(wrap);
 }
 
 $$('.nav-btn').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
@@ -136,7 +141,7 @@ function viewHome(root) {
       <div class="card hero-main hl">
         <div class="kicker">${esc(g.name)}</div>
         <h2>Sana en iyi oturan <span>sensi</span> bul.</h2>
-        <p>Hızlı (~12 dk), Kısa (~30 dk), Orta (~47 dk) veya Uzun (~77 dk) test. Her sens kör denenir, ısınma ve yorulma etkisi hesaptan ayıklanır, sonuç güven aralığıyla verilir.</p>
+        <p>${esc(durationText())} Her sens kör denenir; ısınma ve yorulma hesaptan ayıklanır, sonuç belirsizliğiyle birlikte verilir.</p>
         <div class="row">
           <button class="btn btn-primary btn-lg" id="hStart">Sens Bulmaya Başla</button>
           <button class="btn btn-secondary" id="hSettings">Oyun / Sens Ayarla</button>
@@ -160,9 +165,9 @@ function viewHome(root) {
       </div>` : ''}
     <h2 class="sec">Nasıl çalışır?</h2>
     <div class="grid g3">
-      <div class="card"><div class="step-num">1</div><h3>Kör geniş tarama</h3><p>Mevcut sensinin yaklaşık %60–%165 aralığında 5–7 farklı sens karışık sırada denenir. Hangisinin hangisi olduğunu bilmezsin; önyargı ve plasebo etkisi olmaz.</p></div>
-      <div class="card"><div class="step-num">2</div><h3>Hassas tarama</h3><p>İlk taramada performans eğrinin tepe yaptığı bölgenin etrafında ±%6–13 aralıklı senslerle tekrar ölçüm yapılır.</p></div>
-      <div class="card"><div class="step-num">3</div><h3>Doğrulama ve analiz</h3><p>Aday sens karşılaştırma sensiyle yeniden yarışır. Fitts throughput, overshoot, takip gecikmesi ve oyun ağırlıklarıyla eğri oturtulur; bootstrap ile güven aralığı hesaplanır.</p></div>
+      <div class="card"><div class="step-num">1</div><h3>Kör tarama</h3><p>Mevcut sensinin %64'ü ile %157'si arasında 5 sens karışık sırayla denenir. Hangisinin hangisi olduğunu bilmezsin, önyargı karışmaz.</p></div>
+      <div class="card"><div class="step-num">2</div><h3>Uyarlanır tarama</h3><p>Her bloktan sonra eğrin yeniden hesaplanır ve sıradaki sens, sonucu en çok netleştirecek yerden seçilir.</p></div>
+      <div class="card"><div class="step-num">3</div><h3>Karar</h3><p>Sonuç yeterince netleşince Kısa, Orta ve Uzun test erken biter. Beklenen kazancı yüzde olarak görürsün; fark önemsizse sensini değiştirme der.</p></div>
     </div>
     <h2 class="sec">Ölçülen şeyler</h2>
     <div class="grid g4">
@@ -174,6 +179,11 @@ function viewHome(root) {
   $('#hStart', root).addEventListener('click', () => go('find'));
   $('#hSettings', root).addEventListener('click', () => go('settings'));
   $('#hLast', root)?.addEventListener('click', () => go('results', last));
+}
+
+function durationText() {
+  const mins = Object.values(LENGTHS).map((L) => `${L.name} ~${Math.round(estimateDuration(buildPlan(settings.game, L.id, 1)) / 60)} dk`);
+  return `${mins.join(', ')}.`;
 }
 
 function confLabel(c) {
@@ -190,7 +200,7 @@ function viewFind(root) {
   const render = () => {
     const L = LENGTHS[sel];
     const plans = Object.fromEntries(Object.keys(LENGTHS).map((k) => [k, buildPlan(settings.game, k, 1)]));
-    const used = new Set(order.slice(0, Math.max(L.sweep.k, L.refine?.k ?? 0)));
+    const used = new Set(order.slice(0, Math.max(L.sweep.k, L.adapt.k)));
     root.innerHTML = `
       <h1 class="title">Sens Bul</h1>
       <p class="subtitle">Test süresini seç. Testin tamamı <b>${esc(g.name)}</b> hassasiyet formülüyle (${g.yaw}°/count × sens) birebir yapılır; bulunan sens oyunda aynı hissi verir. DPI sorulmaz çünkü uygulama ham mouse hareketini doğrudan okur: sadece testi oyunda kullandığın DPI ile yap.</p>
@@ -201,8 +211,8 @@ function viewFind(root) {
             <div class="big">${Math.round(estimateDuration(plans[len.id]) / 60)} dk</div>
             <p>${esc(len.desc)}</p>
             <div class="chips">
-              <span class="chip">${countRuns(plans[len.id])} koşu</span>
-              <span class="chip">${len.sweep.mults.length + (len.refine?.offsets.length ?? 0)} sens noktası</span>
+              <span class="chip">${len.settle ? 'en fazla ' : ''}${countRuns(plans[len.id])} koşu</span>
+              <span class="chip">${len.sweep.mults.length} + ${len.adapt.n} sens bloğu</span>
               <span class="chip">${len.sweep.k} senaryo</span>
             </div>
           </div>`).join('')}
@@ -217,7 +227,7 @@ function viewFind(root) {
           <div class="kicker">Başlamadan önce</div>
           <div class="kv"><span>Test edilecek sens</span><b>${esc(formatSens(settings.game, currentSens()))}${settings.game === 'fortnite' ? ' / Y ' + esc(formatSens('fortnite', currentSensY())) : ''}</b></div>
           <div class="kv"><span>Görüş alanı (FOV)</span><b>${settings.fovOverride ? settings.fovOverrideValue + '° (özel)' : esc(g.short) + ' ile aynı'}</b></div>
-          <div class="kv"><span>Ham giriş (raw input)</span><b>${engine.rawInput === false ? 'Desteklenmedi' : 'Kullanılacak'}</b></div>
+          <div class="kv"><span>Ham giriş (raw input)</span><b>${engine?.rawInput === false ? 'Desteklenmedi' : 'Kullanılacak'}</b></div>
           <ul class="note" style="padding-left:18px;margin:12px 0 0">
             <li>Oyunda kullandığın DPI ve mouse pad ile, oyundaki oturuşunla test et.</li>
             <li>Ekran ölçeklendirmesi sonucu etkilemez; uygulama her zaman fiziksel pikselle çalışır.</li>
@@ -355,7 +365,7 @@ function viewHistory(root) {
               <td>${esc(LENGTHS[h.lengthId]?.name || '')}${h.early ? ' (erken bitti)' : ''}</td>
               <td>${esc(formatSens(h.game, h.baseSens))}</td>
               <td style="color:var(--accent);font-weight:700">${h.res?.ok ? esc(formatSens(h.game, h.rec)) : '—'}</td>
-              <td>${h.res?.ok ? pctChange(h.rec / h.baseSens) : '—'}</td>
+              <td>${!h.res?.ok ? '—' : h.res.keep && h.res.curve ? 'gerek yok' : pctChange(h.rec / h.baseSens)}</td>
               <td>${h.res?.ok ? `<span class="badge ${h.res.confidence}">${confLabel(h.res.confidence)}</span>` : '<span class="badge low">Analiz yok</span>'}</td>
               <td style="text-align:right"><button class="btn btn-sm btn-danger" data-del="${esc(h.id)}">Sil</button></td>
             </tr>`).join('')}
@@ -522,7 +532,6 @@ function viewSettings(root) {
     });
     $('#sShowWpn', root).addEventListener('change', (e) => {
       settings.showWeapon = e.target.checked;
-      engine.setWeaponVisible(e.target.checked);
       persist();
     });
     $('#sFovOv', root).addEventListener('change', (e) => {
@@ -627,17 +636,18 @@ function viewResults(root, entry) {
   const changePct = (recMult - 1) * 100;
   const L = LENGTHS[entry.lengthId];
   const W = GAME_WEIGHTS[entry.game];
+  const isNew = Array.isArray(res.curve); // 1.3 öncesi kayıtlarda eğri z-puanla tutuluyordu
 
   root.innerHTML = `
     <div class="row" style="justify-content:space-between;margin-bottom:6px">
       <h1 class="title">Sonuç</h1>
-      <div class="note">${new Date(entry.date).toLocaleString('tr-TR')} · ${esc(L?.name || '')} test${entry.early ? ' (erken bitirildi)' : ''} · ${esc(g.name)}</div>
+      <div class="note">${new Date(entry.date).toLocaleString('tr-TR')} · ${esc(L?.name || '')} test${entry.early ? ' (erken bitirildi)' : entry.settled ? ' (netleşti, erken bitti)' : ''} · ${esc(g.name)}</div>
     </div>
     ${L?.quick ? `<div class="card warn-card" style="margin-bottom:14px"><b>Hızlı test sonucu:</b> ${esc(QUICK_NOTE)}</div>` : ''}
-    ${res.keep ? `<div class="card warn-card" style="margin-bottom:14px"><b>Net bir fark yok:</b> ölçülen performansın mevcut sensinle (${esc(fmt(base))}) önerilen değer arasında belirgin şekilde ayrılmıyor ve güven aralığı mevcut sensini de kapsıyor. Mevcut sensinde kalabilirsin; değiştirmek istersen önce Orta testle doğrula.</div>` : ''}
+    ${res.keep ? `<div class="card ${isNew ? '' : 'warn-card'}" style="margin-bottom:14px"><b>${isNew ? `Sensini değiştirmene gerek yok: ${esc(fmt(base))} kalabilir.` : 'Net bir fark yok:'}</b> <span class="note">${isNew ? `Ölçülen tepe ${esc(fmt(rec))}, ama beklenen kazanç ${pct1(res.gain)} ve daha iyi olma ihtimali ${pct0(res.pBetter)}. Bu fark alışkanlığını bozmaya değmez.` : `ölçülen performansın mevcut sensinle (${esc(fmt(base))}) önerilen değer arasında belirgin şekilde ayrılmıyor. Mevcut sensinde kalabilirsin.`}</span></div>` : ''}
     <div class="res-hero">
       <div class="card res-main hl">
-        <div class="kicker">Önerilen ${esc(g.short)} sens</div>
+        <div class="kicker">${res.keep && isNew ? 'Ölçülen tepe' : 'Önerilen'} · ${esc(g.short)} sens</div>
         <div class="res-value">${esc(fmt(rec))}${entry.game === 'fortnite' ? `<small>Y ${esc(fmt(entry.recY))}</small>` : ''}</div>
         <div class="res-change">Mevcut <b style="color:var(--text)">${esc(fmt(base))}</b> → ${pctChange(recMult)} <span class="badge ${res.confidence}" style="margin-left:6px">${confLabel(res.confidence)}</span></div>
         <div class="grid g2" style="margin-top:22px">
@@ -645,7 +655,7 @@ function viewResults(root, entry) {
           <div><div class="stat-label">Rahat bölge</div><div style="font-size:18px;font-weight:700;margin-top:4px">${res.comfort ? `${esc(fmt(toSens(res.comfort[0])))} – ${esc(fmt(toSens(res.comfort[1])))}` : '—'}</div></div>
         </div>
         <div class="row" style="margin-top:24px">
-          <button class="btn btn-primary" id="rApply">Bu sensi ayarlara kaydet</button>
+          <button class="btn ${res.keep && isNew ? 'btn-secondary' : 'btn-primary'}" id="rApply">Bu sensi ayarlara kaydet</button>
           <button class="btn btn-secondary" id="rTrain">Bu sensle antrenman</button>
           <button class="btn btn-secondary" id="rCopy" title="Tüm koşu verisi JSON olarak panoya kopyalanır (incelemek veya paylaşmak için)">Sonucu kopyala</button>
         </div>
@@ -656,10 +666,11 @@ function viewResults(root, entry) {
         <div class="kv"><span>Kas hafızası noktası (overshoot = undershoot, sadece bilgi)</span><b>${res.bias?.mult ? esc(fmt(toSens(res.bias.mult))) : 'belirsiz'}</b></div>
         <div class="kv"><span>Test edilen aralık</span><b>${esc(fmt(toSens(res.range[0])))} – ${esc(fmt(toSens(res.range[1])))}</b></div>
         <div class="kv"><span>Geçerli koşu</span><b>${res.nRuns}${entry.runs ? ` / ${entry.runs.filter((r) => r.phase !== 'warmup').length}` : ''}</b></div>
-        <div class="kv"><span>Mevcut sense göre beklenen fark</span><b>${!Number.isFinite(res.gainZ) ? '—' : res.gainZ < 0.1 ? 'çok küçük' : res.gainZ < 0.3 ? 'küçük-orta' : 'belirgin'}</b></div>
-        <div class="kv"><span>Isınma / yorulma etkisi</span><b>${res.timeEffect > 0.15 ? 'ısınma ayıklandı' : res.timeEffect < -0.15 ? 'yorulma ayıklandı' : 'önemsiz'}</b></div>
+        ${isNew ? `<div class="kv"><span>Beklenen kazanç (%80 aralık)</span><b>${pct1(res.gain)} (${pct1(res.gainRange[0])} – ${pct1(res.gainRange[1])})</b></div>
+        <div class="kv"><span>Mevcut sensinden iyi olma ihtimali</span><b>${pct0(res.pBetter)}</b></div>` : ''}
+        <div class="kv"><span>Isınma / yorulma etkisi</span><b>${res.timeEffect > (isNew ? 0.04 : 0.15) ? 'ısınma ayıklandı' : res.timeEffect < (isNew ? -0.04 : -0.15) ? 'yorulma ayıklandı' : 'önemsiz'}</b></div>
         <div class="kv"><span>Süre</span><b>${fmtTime((entry.endedAt - entry.startedAt) / 1000)}</b></div>
-        <p class="note" style="margin-top:10px">Öneri, oyun ağırlıklı performans eğrisinin tepesidir (tepe çevresinde yerel parabol); mevcut sensin zayıf bir önsel olarak hafifçe hesaba katılır. Overshoot/undershoot dengesi alışkanlığı ölçtüğü için öneriye katılmaz, sadece yorum için gösterilir. Değer ${esc(g.short)} menüsüne yazılabilecek hassasiyete yuvarlandı.</p>
+        <p class="note" style="margin-top:10px">Öneri, oyun ağırlıklı performans eğrisinin tepesidir. ${isNew ? 'Rahat bölge, tepeye %1\'den yakın kalan aralıktır; oradaki her sens pratikte aynıdır.' : 'Bu kayıt eski hesap yöntemiyle (1.3 öncesi) üretildi.'} Overshoot/undershoot dengesi alışkanlığı ölçtüğü için öneriye katılmaz, sadece yorum için gösterilir. Değer ${esc(g.short)} menüsüne yazılabilecek hassasiyete yuvarlandı.</p>
       </div>
     </div>
 
@@ -673,7 +684,7 @@ function viewResults(root, entry) {
 
     <h2 class="sec">Performans eğrisi</h2>
     <div class="card chart-card"><canvas id="cPerf"></canvas>
-      <div class="legend"><span><i style="background:var(--accent)"></i>Önerilen</span><span><i style="background:#8b97ab"></i>Mevcut</span><span><i style="background:#16b8ff"></i>Ölçülen ortalama (±1 SE)</span><span><i style="background:rgba(0,229,199,.25)"></i>%80 güven aralığı</span></div>
+      <div class="legend"><span><i style="background:var(--accent)"></i>${res.keep && isNew ? 'Ölçülen tepe' : 'Önerilen'}</span><span><i style="background:#8b97ab"></i>Mevcut</span><span><i style="background:#16b8ff"></i>Ölçülen ortalama (±1 SE)</span><span><i style="background:rgba(0,229,199,.25)"></i>${isNew ? 'Dikey: %80 aralık, eğri çevresi: belirsizlik' : '%80 güven aralığı'}</span></div>
     </div>
     <div class="grid g2" style="margin-top:16px">
       <div class="card chart-card"><div class="kicker">Flick: overshoot / undershoot</div><canvas id="cFlick"></canvas>
@@ -693,10 +704,10 @@ function viewResults(root, entry) {
 
     <h2 class="sec">Sens bazında ölçümler</h2>
     <div class="card" style="padding:8px">
-      <table class="tbl"><thead><tr><th>Sens</th><th>Koşu</th><th>Performans (z)</th><th>İlk hamle</th><th>Overshoot</th><th>Undershoot</th><th>Düzeltme</th><th>Takip gecikmesi</th><th>Hedefte</th></tr></thead>
+      <table class="tbl"><thead><tr><th>Sens</th><th>Koşu</th><th>Performans${isNew ? '' : ' (z)'}</th><th>İlk hamle</th><th>Overshoot</th><th>Undershoot</th><th>Düzeltme</th><th>Takip gecikmesi</th><th>Hedefte</th></tr></thead>
       <tbody>${res.byMult.map((r) => `
         <tr style="${Math.abs(Math.log(r.mult / recMult)) < 0.03 ? 'color:var(--accent);font-weight:700' : ''}"><td>${esc(fmt(toSens(r.mult)))}${Math.abs(r.mult - 1) < 1e-6 ? ' (mevcut)' : ''}</td><td>${r.n}</td>
-        <td>${num(r.z, 2)}</td><td>${pctOr(r.ratio)}</td><td>${pctOr(r.overRate)}</td><td>${pctOr(r.underRate)}</td><td>${num(r.corrections, 1)}</td>
+        <td>${isNew ? pct1(Math.expm1(r.rel)) : num(r.z, 2)}</td><td>${pctOr(r.ratio)}</td><td>${pctOr(r.overRate)}</td><td>${pctOr(r.underRate)}</td><td>${num(r.corrections, 1)}</td>
         <td>${Number.isFinite(r.leadMs) ? Math.round(r.leadMs) + ' ms' : '—'}</td><td>${pctOr(r.onFrac)}</td></tr>`).join('')}
       </tbody></table>
     </div>`;
@@ -724,6 +735,15 @@ function viewResults(root, entry) {
   requestAnimationFrame(() => drawResultCharts(root, entry, toSens, fmt, recMult));
 }
 
+/** Oranı işaretli olmayan yüzde metnine çevirir: 0.0123 → %1,2 */
+function pct1(v) {
+  if (!Number.isFinite(v)) return '—';
+  const t = Math.abs(v * 100).toFixed(1).replace('.', ',');
+  return `${v < 0 && t !== '0,0' ? '−' : ''}%${t}`;
+}
+function pct0(v) {
+  return Number.isFinite(v) ? `%${Math.round(v * 100)}` : '—';
+}
 function num(v, d) {
   return Number.isFinite(v) ? v.toFixed(d) : '—';
 }
@@ -733,34 +753,49 @@ function pctOr(v) {
 
 function drawResultCharts(root, entry, toSens, fmt, recMult) {
   const res = entry.res;
-  const bm = res.byMult.filter((r) => Number.isFinite(r.z));
-  const b = res.perf.beta;
-  const xs = bm.map((r) => Math.log(r.mult));
-  const offset = mean(bm.map((r) => r.z - (b[1] * Math.log(r.mult) + b[2] * Math.log(r.mult) ** 2)));
-  const curve = [];
+  const isNew = Array.isArray(res.curve);
+  const bm = res.byMult.filter((r) => Number.isFinite(isNew ? r.rel : r.z));
+  const pc = (ln) => Math.expm1(ln) * 100; // ln farkı → tepeye göre %
   const lo = Math.log(res.range[0]) - 0.05;
   const hi = Math.log(res.range[1]) + 0.05;
-  for (let i = 0; i <= 80; i++) {
-    const x = lo + ((hi - lo) * i) / 80;
-    curve.push({ x: toSens(Math.exp(x)), y: offset + b[1] * x + b[2] * x * x });
+  let curve;
+  let points;
+  let ribbon = null;
+  if (isNew) {
+    const inside = res.curve.filter(([x]) => x >= lo && x <= hi);
+    curve = inside.map(([x, y]) => ({ x: toSens(Math.exp(x)), y: pc(y) }));
+    ribbon = inside.map(([x, y, sd]) => ({ x: toSens(Math.exp(x)), y0: pc(y - 1.28 * sd), y1: pc(y + 1.28 * sd) }));
+    points = bm.map((r) => ({ x: toSens(r.mult), y: pc(r.rel), err: Number.isFinite(r.relSe) ? r.relSe * 100 : 0 }));
+  } else {
+    const b = res.perf.beta;
+    const offset = mean(bm.map((r) => r.z - (b[1] * Math.log(r.mult) + b[2] * Math.log(r.mult) ** 2)));
+    curve = Array.from({ length: 81 }, (_, i) => {
+      const x = lo + ((hi - lo) * i) / 80;
+      return { x: toSens(Math.exp(x)), y: offset + b[1] * x + b[2] * x * x };
+    });
+    points = bm.map((r) => ({ x: toSens(r.mult), y: r.z, err: Number.isFinite(r.zSe) ? r.zSe : 0 }));
   }
   const sensFmt = (v) => formatSens(entry.game, v).replace('%', '');
+  // Çizgiler çok yakınsa etiketler üst üste binmesin
+  const near = Math.abs(Math.log(recMult)) < 0.12;
+  const recLabel = res.keep && isNew ? 'Tepe' : 'Önerilen';
   const vlines = [
-    { x: toSens(1), color: '#8b97ab', label: 'Mevcut', dash: [4, 4] },
-    { x: toSens(recMult), color: '#00e5c7', label: 'Önerilen' },
+    { x: toSens(1), color: '#8b97ab', label: near ? '' : 'Mevcut', dash: [4, 4] },
+    { x: toSens(recMult), color: '#00e5c7', label: near ? `Mevcut ≈ ${recLabel}` : recLabel },
   ];
   const perfCanvas = $('#cPerf', root);
-  if (perfCanvas && xs.length) {
+  if (perfCanvas && bm.length) {
     drawChart(perfCanvas, {
       series: [
         { points: curve, color: 'rgba(0,229,199,0.9)', type: 'line', width: 2.5 },
-        { points: bm.map((r) => ({ x: toSens(r.mult), y: r.z, err: Number.isFinite(r.zSe) ? r.zSe : 0 })), color: '#16b8ff', type: 'points' },
+        { points, color: '#16b8ff', type: 'points' },
       ],
+      ribbon,
       xMin: toSens(Math.exp(lo)),
       xMax: toSens(Math.exp(hi)),
       xFormat: sensFmt,
-      yFormat: (v) => v.toFixed(1),
-      xLabel: `${GAMES[entry.game].short} sens · dikey: performans (z-puan, yüksek = iyi)`,
+      yFormat: isNew ? (v) => `${v > 0 ? '+' : ''}${+v.toFixed(1)}%` : (v) => v.toFixed(1),
+      xLabel: `${GAMES[entry.game].short} sens · dikey: ${isNew ? 'tepeye göre performans farkı' : 'performans (z-puan, yüksek = iyi)'}`,
       vlines,
       band: { x0: toSens(res.ci80[0]), x1: toSens(res.ci80[1]), color: 'rgba(0,229,199,0.08)' },
     });
@@ -884,7 +919,7 @@ function waitClickLock(extraButtons = {}, requireButton = false) {
   });
 }
 
-const PHASE_NAMES = { warmup: 'Isınma', sweep: 'Geniş Tarama', refine: 'Hassas Tarama', validate: 'Doğrulama', training: 'Antrenman' };
+const PHASE_NAMES = { warmup: 'Isınma', sweep: 'Geniş Tarama', adapt: 'Uyarlanır Tarama', refine: 'Hassas Tarama', validate: 'Doğrulama', training: 'Antrenman' };
 
 const ui = {
   async phaseCard(st) {
@@ -1042,7 +1077,7 @@ function setHud(key, value, prop = 'textContent') {
   if (prop === 'transform') hudEls[key].style.transform = value;
   else hudEls[key][prop] = value;
 }
-engine.onHudTick = () => {
+function onHudTick() {
   if (!session) return;
   const info = session.hudInfo();
   setHud('phase', PHASE_NAMES[info.phase] || '');
@@ -1053,25 +1088,21 @@ engine.onHudTick = () => {
   setHud('label', info.label);
   setHud('stats', info.stats.map((s) => `<div class="hud-stat"><span>${esc(s.label)}</span><b>${esc(s.value)}</b></div>`).join(''), 'innerHTML');
   setHud('fps', settings.showFps ? `${Math.round(engine.fps)} FPS` : '');
-};
+}
 
 // Antrenmanda vuruş süresi gibi kısa yazılar (nişangahın altında)
 const hitFlash = $('#hitFlash');
-engine.onFlash = (text, good) => {
+function onFlash(text, good) {
   if (!hitFlash) return;
   hitFlash.textContent = text;
   hitFlash.className = 'hit-flash ' + (good ? 'good' : 'bad');
   void hitFlash.offsetWidth; // animasyonu baştan başlat
   hitFlash.classList.add('show');
-};
-
-engine.onLockChange = (locked) => {
-  if (!locked && session) session.onLockLost();
-};
+}
 
 // ---------------------------------------------------------------- başlat
 function enterPlay() {
-  setAmbient(false);
+  document.body.classList.add('playing');
   app.classList.add('hidden');
   $('#xh').classList.remove('hidden');
   applySettings();
@@ -1084,21 +1115,39 @@ function exitPlay() {
   hideStage();
   app.classList.remove('hidden');
   engine.resetView();
-  setAmbient(true);
+  engine.pause();
+  document.body.classList.remove('playing');
   session = null;
 }
 
+/** Test kodu hazır olana kadar bekler; olmazsa null döner. Çift tıkta ikinci çağrı da null alır. */
+let starting = false;
+async function preparePlay() {
+  if (session || starting) return null; // aynı anda tek oturum
+  starting = true;
+  try {
+    return await loadPlay();
+  } catch (e) {
+    console.error(e);
+    toast('3D sahne açılamadı: ' + (e?.message || e), true);
+    return null;
+  } finally {
+    starting = false;
+  }
+}
+
 async function startTest(lengthId) {
-  if (session) return; // aynı anda tek oturum (çift tık / üst üste başlatma)
   const err = validateSens(settings.game, currentSens());
   if (err) {
     toast('Önce Ayarlar\'dan geçerli bir sens gir.', true);
     go('settings');
     return;
   }
+  const mod = await preparePlay();
+  if (!mod) return;
   const plan = buildPlan(settings.game, lengthId, (Date.now() & 0x7fffffff) >>> 0);
   enterPlay();
-  session = new TestSession({ engine, ui, settings: structuredClone(settings), plan, sfx });
+  session = new mod.TestSession({ engine, ui, settings: structuredClone(settings), plan, sfx });
   let out;
   try {
     out = await session.run();
@@ -1115,9 +1164,6 @@ async function startTest(lengthId) {
     go('home');
     return;
   }
-  showStage('<div class="spinner"></div><h2>Analiz ediliyor</h2><p>Eğri oturtuluyor, güven aralığı hesaplanıyor…</p>');
-  await new Promise((r) => setTimeout(r, 400));
-  hideStage();
   const entry = buildEntry(out);
   if (!addHistory(entry)) toast('Sonuç geçmişe kaydedilemedi (depolama dolu).', true);
   go('results', entry);
@@ -1138,19 +1184,21 @@ function buildEntry(out) {
     game: g,
     lengthId: out.lengthId,
     early: out.early,
+    settled: !!out.settled,
     baseSens: out.baseSens,
     baseSensY: out.baseSensY,
     rec,
     recY,
     res,
-    runs: out.results.map((r) => ({ scenario: r.scenario, kind: r.kind, mult: r.mult, phase: r.phase, score: r.score, bias: r.bias, valid: r.valid, metrics: r.metrics })),
+    runs: out.results.map((r) => ({ scenario: r.scenario, kind: r.kind, mult: r.mult, phase: r.phase, block: r.block, dur: r.dur, score: r.score, bias: r.bias, valid: r.valid, metrics: r.metrics })),
   };
 }
 
 async function startTraining(scenario, duration, degX, degY, weapon = null) {
-  if (session) return; // aynı anda tek oturum
+  const mod = await preparePlay();
+  if (!mod) return;
   enterPlay();
-  session = new TrainingSession({ engine, ui, sfx, game: settings.game, scenario, duration, degX, degY, weapon });
+  session = new mod.TrainingSession({ engine, ui, sfx, game: settings.game, scenario, duration, degX, degY, weapon });
   try {
     await session.run();
   } catch (e) {
@@ -1163,9 +1211,10 @@ async function startTraining(scenario, duration, degX, degY, weapon = null) {
 
 // İlk açılış
 applySettings();
-setAmbient(true);
 go(settings.configured ? 'home' : 'settings');
+// Menü ekrana geldikten sonra motoru arka planda hazırla: test başlatınca bekleme olmasın
+requestAnimationFrame(() => requestIdleCallback(() => loadPlay().catch((e) => console.error('Motor yüklenemedi:', e?.message || e)), { timeout: 1500 }));
 window.addEventListener('error', (e) => console.error('Hata:', e.message));
 window.addEventListener('unhandledrejection', (e) => console.error('Promise hatası:', e.reason?.message || e.reason));
 // Otomatik arayüz doğrulaması için (yalnızca okuma/gezinme)
-window.__xrDebug = { go, settings: () => settings, engine, buildEntry, startTraining, ui };
+window.__xrDebug = { go, settings: () => settings, get engine() { return engine; }, loadPlay, buildEntry, startTraining, ui };

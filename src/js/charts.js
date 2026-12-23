@@ -21,15 +21,18 @@ function niceTicks(min, max, count = 5) {
  * opts: {
  *   series: [{ points:[{x,y,err?}], color, type:'line'|'points'|'area', width, dash, label }],
  *   xMin, xMax, yMin, yMax, xFormat, yFormat, xLabel, yLabel,
+ *   ribbon: [{ x, y0, y1 }] (ilk serinin renginde belirsizlik şeridi),
  *   vlines: [{ x, color, label, dash }], band: { x0, x1, color }
  * }
  */
 export function drawChart(canvas, opts) {
   const w = canvas.clientWidth || canvas.width;
   const h = canvas.clientHeight || canvas.height;
-  canvas.width = w;
-  canvas.height = h;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
   const g = canvas.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
   const pad = { l: 48, r: 16, t: 18, b: 38 };
   const all = opts.series.flatMap((s) => s.points);
@@ -83,6 +86,20 @@ export function drawChart(canvas, opts) {
   if (opts.band) {
     g.fillStyle = opts.band.color;
     g.fillRect(X(opts.band.x0), pad.t, X(opts.band.x1) - X(opts.band.x0), h - pad.t - pad.b);
+  }
+  if (opts.ribbon?.length > 1) {
+    g.save();
+    g.beginPath();
+    g.rect(pad.l, pad.t, w - pad.l - pad.r, h - pad.t - pad.b);
+    g.clip();
+    g.beginPath();
+    opts.ribbon.forEach((p, i) => (i ? g.lineTo(X(p.x), Y(p.y1)) : g.moveTo(X(p.x), Y(p.y1))));
+    for (let i = opts.ribbon.length - 1; i >= 0; i--) g.lineTo(X(opts.ribbon[i].x), Y(opts.ribbon[i].y0));
+    g.closePath();
+    g.globalAlpha = 0.13;
+    g.fillStyle = opts.series[0].color;
+    g.fill();
+    g.restore();
   }
   for (const v of opts.vlines || []) {
     if (v.x < xMin || v.x > xMax) continue;

@@ -11,7 +11,7 @@ Performance-based sensitivity finder and aim trainer for **Counter-Strike 2**, *
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0b7bd6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848f)
 ![three.js](https://img.shields.io/badge/three.js-r187-000000)
-![Tests](https://img.shields.io/badge/tests-45%20passing-2ea44f)
+![Tests](https://img.shields.io/badge/tests-57%20passing-2ea44f)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 
 <img src="docs/images/results.png" alt="Result screen: recommended sensitivity, confidence interval and conversions" width="900" />
@@ -47,15 +47,16 @@ Most "sensitivity finders" ask you to pick a feeling or run one flick test, then
   | Length | Duration |
   |---|---|
   | Quick | ~12 min |
-  | Short | ~30 min |
-  | Medium | ~47 min (recommended) |
-  | Long | ~76 min |
+  | Short | up to ~31 min |
+  | Medium | up to ~44 min (recommended) |
+  | Long | up to ~73 min |
 
-  The quick test runs a two-stage sweep (wide, then tight around the first estimate) and shows its error margin on screen.
+  Every test starts with 5 blind sensitivities, then picks each next one where it will settle the answer fastest. Short, medium and long tests stop early once the answer is clear.
 - **Session checks.** A run where the mouse barely moved, or where you never fired in a click scenario, is not counted. The first time you get a short warning; the second time in a row the test pauses and asks whether to continue, finish with the data so far, or quit. Repeated runs with zero hits and a low frame rate also get a warning.
 - **An honest result screen.**
-  - Recommended value, an 80% confidence interval (stratified bootstrap) and a "comfort zone".
-  - When the curve is too flat to tell (the interval includes your current value and the expected gain is tiny), it says so and tells you to stay on your current sensitivity instead of pushing a random change.
+  - Recommended value, an 80% interval and a "comfort zone".
+  - The expected gain over your current sensitivity in percent, and the probability that it is really better.
+  - When the expected gain is under 1% or too uncertain, it says so and tells you to stay on your current sensitivity instead of pushing a random change.
   - *Copy result* puts the full run data (JSON) on the clipboard, so you can keep or share it.
   - Flick over/undershoot analysis and tracking lag.
   - Conversions to the other three games.
@@ -70,7 +71,7 @@ Most "sensitivity finders" ask you to pick a feeling or run one flick test, then
   - Fortnite: Assault Rifle and Pistol.
 - **Smooth by design.**
   - Rendering is synced to your monitor's refresh rate (165 FPS on a 165 Hz screen, worst frame 6.3 ms while firing).
-  - The engine pauses in menus.
+  - The 3D engine loads in the background after the menu appears and stays idle in menus.
   - Raw-input pointer lock is used when available.
 
 > The interface is in Turkish; this README is in English. Every on-screen term is explained below.
@@ -98,7 +99,7 @@ Most "sensitivity finders" ask you to pick a feeling or run one flick test, then
 ### Option A: portable executable (recommended)
 
 1. Download `XR-SensLab.exe` from the [Releases](../../releases) page.
-2. Double-click it. No installer and no admin rights are needed; settings and history are stored in `%APPDATA%\XR SensLab`.
+2. Double-click it. No installer and no admin rights are needed. The first launch unpacks the app once to `%LOCALAPPDATA%\XR-SensLab` (about 315 MB), which can take around half a minute and shows a progress window; later launches start from there directly in a second or two. Delete that folder and the exe to remove the app. Settings and history are stored in `%APPDATA%\XR SensLab`.
 3. If Windows SmartScreen warns about an unknown publisher (the exe is not code-signed), click **More info → Run anyway**.
 
 **Requirements:** Windows 10 or 11 (x64), a GPU with WebGL 2. A high-refresh-rate monitor is recommended but not required.
@@ -120,7 +121,7 @@ See [Build from source](#build-from-source).
 4. **Play every run as if it counts.** Each run lasts 17–45 seconds and short breaks are built in. Your sensitivity changes between blocks but is shown only as a blind letter ("Sens B"), so you cannot bias toward a number.
 5. **Read the result.** The **recommended sensitivity** is the peak of your performance curve, already rounded to what the game menu accepts.
    - *Güven aralığı (80%)*: an 80% confidence interval.
-   - *Rahat bölge*: the comfort zone, where your fitted score stays within 0.1 standard deviations of the peak; any value inside it is practically as good.
+   - *Rahat bölge*: the comfort zone, where the fitted performance stays within 1% of the peak; any value inside it is practically as good.
    - *Kayıt*: click to save the value to settings, or train with it right away.
    - Equivalent values for the other three games are listed below.
 6. **Train.** **Antrenman** (Training) holds modes that are *not* part of the measurement. Use them to get used to a new sensitivity.
@@ -138,21 +139,19 @@ See [Build from source](#build-from-source).
 
 The method is documented in `src/js/analysis.js` and `src/js/protocol.js`.
 
-1. **Sweep.** You play blocks at multipliers of your current sensitivity:
-   - Quick test: 0.60× to 1.65× (5 sensitivities, top 4 scenarios of the game).
-   - Short test: 0.70× to 1.42×.
-   - Medium and long tests: 0.62× to 1.62×.
-
-   The order is randomized and balanced so that warm-up and fatigue do not favor one sensitivity.
+1. **Blind start.** You play blocks at 0.64×, 0.80×, 1.00×, 1.25× and 1.57× of your current sensitivity in random order.
 2. **Score.** Each run gets a scenario-specific score.
    - Click scenarios: throughput and accuracy (Fitts-style).
-   - Tracking: time on target and lag.
+   - Tracking: time on target and closeness to it.
    - Spray: kills per second and accuracy.
-3. **Standardize.** Scores are log-transformed and standardized per scenario, then weighted by game. For example, smooth tracking carries 28% in Apex but 6% in CS2.
-4. **Fit.** A weighted quadratic is fit on log-sensitivity, then refined with local Gaussian-kernel fits around the peak, because real curves are asymmetric (too slow usually hurts differently than too fast).
-   - A weak prior centered on your current sensitivity keeps noisy data from producing extreme answers.
-   - Bootstrap resampling gives the confidence interval.
-5. **Refine and validate.** Every test adds blocks tightly around the candidate (the quick test uses 0.90× / 1.00× / 1.11× of it, with no break and no validation block). Then a validation block compares it with your current value (ABBA-ordered in the long test).
+3. **Fit.** A Bayesian curve model (Gaussian process, `src/js/estimator.js`) explains the logarithm of every score as:
+   - how hard the scenario is, plus a performance curve over log-sensitivity shared by all scenarios, plus a smaller deviation per scenario;
+   - minus warm-up, fatigue and "this block just went badly" effects;
+   - runs that do not fit (a lapse, a distraction) are automatically given less weight.
+
+   The curves are then averaged with the game's scenario weights. For example, smooth tracking carries 28% in Apex but 6% in CS2.
+4. **Adapt.** After each block the curve is refitted and the next sensitivity is the one expected to reduce the remaining doubt about the peak the most.
+5. **Decide.** The recommendation is the peak of the curve. Thousands of curves that are still plausible given your data yield the 80% interval, the expected gain and the probability of being better. When the performance you could still be missing is negligible, the test ends early.
 6. **Report, don't blend.** The flick over/undershoot balance point is shown for information only. Simulations showed it measures habit rather than the optimum and pulled answers ~25% too low, so it is **not** mixed into the recommendation.
 
 ## Accuracy and validation
@@ -167,19 +166,20 @@ The full pipeline runs headless against simulated players with a human-like moto
 
 For every simulated player a brute-force search over 22 sensitivities (10 repetitions each) finds the **true optimum**. The real test sessions are then compared against it.
 
-Each cell below shows the RMSE (root-mean-square error) range of the recommended sensitivity against the true optimum. The range spans 3 player types with optima of 0.75×–1.28× their current sensitivity, and 6 sessions each. In brackets is the **worst performance loss** caused by any recommendation's error.
+Each cell shows the **average performance lost** by using the recommendation instead of the true optimum, with the worst single session in brackets. It covers 4 player types (average, shaky, wrist-only, inconsistent), 3 starting sensitivities and 3 sessions each: 36 sessions per cell, 576 in total.
 
-| Game | Quick (~12 min) | Short (~30 min) | **Medium (~47 min)** | Long (~76 min) |
+| Game | Quick (~12 min) | Short (≤31 min) | **Medium (≤44 min)** | Long (≤73 min) |
 |---|---|---|---|---|
-| CS2 | 6–14% (≤4.8%) | 7–13% (≤0.9%) | **2–8% (≤0.9%)** | 3–6% (≤1.9%) |
-| VALORANT | 9–17% (≤1.9%) | 8–13% (≤2.6%) | **4–13% (≤1.6%)** | 4–8% (≤2.3%) |
-| Apex Legends | 10–16% (≤1.5%) | 8–15% (≤1.4%) | **3–13% (≤0.9%)** | 5–8% (≤0.6%) |
-| Fortnite | 6–10% (≤3.9%) | 9–12% (≤3.9%) | **4–9% (≤1.9%)** | 4–7% (≤1.6%) |
+| CS2 | 0.68% (≤7.7%) | 0.22% (≤1.1%) | 0.23% (≤2.5%) | 0.16% (≤2.5%) |
+| VALORANT | 0.33% (≤2.5%) | 0.27% (≤1.1%) | 0.46% (≤5.2%) | 0.12% (≤0.6%) |
+| Apex Legends | 0.48% (≤2.9%) | 0.42% (≤1.9%) | 0.20% (≤0.9%) | 0.14% (≤1.0%) |
+| Fortnite | 0.65% (≤5.0%) | 0.69% (≤3.1%) | 0.59% (≤2.5%) | 0.10% (≤0.7%) |
+| **All** | 0.54% (≤7.7%) | 0.40% (≤3.1%) | 0.37% (≤5.2%) | 0.13% (≤2.5%) |
 
-- **The 80% confidence interval contained the true optimum in 232 of 288 sessions (80.6%)**, so the interval is calibrated. The redesigned quick test alone: 58 of 72 (80.6%).
-- The quick test was redesigned in v1.1 (two-stage sweep over the 4 most important scenarios of each game). The previous ~10 min design had 6–21% RMSE with up to 12.8% worst-case performance loss.
-- The aim performance curve is flat near its peak, so a 10% sensitivity error typically costs well under 1% performance. **The medium test is the recommended choice**; the quick test is a fast estimate and says so on screen.
-- **Known bias:** when the true optimum is far above your current sensitivity (≥1.25×), the result tends to land 5–11% short of it. This is the conservative prior at work. Running a second test from the new value closes the gap.
+- Distance from the true optimum (RMSE): quick 14%, short 12%, medium 11%, long 6%. Aim performance is flat near its peak, which is why a 10% sensitivity error usually costs well under 1% performance.
+- The 80% interval contained the true optimum in 564 of 576 sessions (98%). It is wider than it needs to be for these simulated players; real people are noisier.
+- Early stopping: the medium test used 46 runs on average, the long test 74.
+- **These are simulations, not measurements of real players.** They show that the math recovers a known optimum, not how large your own gain will be.
 
 Run the validation yourself:
 
@@ -300,11 +300,13 @@ src/js/
   weapons.js         Weapon data, recoil patterns, semi-auto kick model
   protocol.js        Test lengths, block plans, per-game weights
   session.js         Test and training session flow
-  analysis.js        Scoring, curve fitting, confidence intervals
+  estimator.js       Bayesian performance curve, next-sensitivity choice, decision
+  analysis.js        Run scoring, session analysis, result texts
   games.js           Per-game yaw, FOV and conversions
 test/
   *.test.mjs         Unit and integration tests (node --test)
   sim/               Headless engine, simulated players, validation
+tools/               Single-file launcher script (NSIS) and packer
 docs/images/         Screenshots used in this README
 ```
 

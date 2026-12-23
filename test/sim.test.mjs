@@ -7,7 +7,7 @@ import { runSession } from './sim/headless.mjs';
 
 for (const base of [2.6, 1.3]) {
   test(`simülasyon: CS2 ${base} için orta test gerçek optimumu bulur`, async () => {
-    const gt = groundTruth(base, 4);
+    const gt = groundTruth(base, { reps: 4 });
     const errs = [];
     for (const seed of [11, 12]) {
       const { out } = await runSession({ game: 'cs2', lengthId: 'medium', baseSens: base, seed, yaw: 0.022 });

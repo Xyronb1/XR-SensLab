@@ -1,5 +1,5 @@
 // Test protokolü: senaryo bilgileri, oyun ağırlıkları ve süre planları.
-import { makeRng, shuffle, clamp } from './util.js';
+import { makeRng, shuffle } from './util.js';
 
 export const SCENARIO_META = {
   flick: {
@@ -132,63 +132,58 @@ export function scenariosByWeight(gameId) {
   return Object.keys(w).sort((a, b) => w[b] - w[a]);
 }
 
-// Süre planları. Toplam süreler ~30 dk, ~47 dk, ~77 dk olacak şekilde ayarlandı.
+// Kör başlangıç sensleri: ln ölçeğinde eşit aralıklı, mevcut sensin ~%64-%157'si.
+const START_MULTS = [0.64, 0.8, 1.0, 1.25, 1.57];
+
+// Süre planları. sweep: herkes için aynı başlangıç; adapt: her blokta o ana kadarki sonuçlara
+// göre en çok bilgi verecek sens seçilir. settle: önerideki beklenen kayıp (ln) bunun altına
+// inince kalan bloklar atlanır.
 export const LENGTHS = {
   quick: {
     id: 'quick',
     name: 'Hızlı',
-    label: '~12 dk',
-    desc: 'Oyunun en önemli 4 senaryosu: 5 sensle geniş tarama, sonra bulunan bölgede 3 sensle hassas tarama. Hızlı ama hata payı orta testten büyüktür.',
+    desc: 'Oyunun en önemli 4 senaryosu, kısa koşular. İyi bir ilk tahmin; hata payı en büyük olan test.',
     warmup: { n: 1, dur: 20 },
-    // Simülasyonla seçildi: eski tasarıma (7 senaryo, dar aralık, hassas tarama yok) göre
-    // ortalama hata ~%21 -> ~%13, uç oyuncularda en kötü kayıp ~%36 -> ~%15.
-    sweep: { mults: [0.6, 0.78, 1.0, 1.28, 1.65], k: 4, dur: 14 },
-    refine: { offsets: [0.9, 1.0, 1.11], k: 4, dur: 14 },
-    validate: null,
+    sweep: { mults: START_MULTS, k: 4, dur: 14 },
+    adapt: { n: 3, k: 4, dur: 14 },
     breakEveryBlocks: 99,
     quick: true,
   },
   short: {
     id: 'short',
     name: 'Kısa',
-    label: '~30 dk',
-    desc: '5 sens, 4 senaryo. Hızlı ama güvenilir bir sonuç.',
+    desc: '4 senaryo, uzun koşular. Hızlı testten belirgin daha güvenilir.',
     warmup: { n: 2, dur: 45 },
-    sweep: { mults: [0.7, 0.84, 1.0, 1.19, 1.42], k: 4, dur: 35 },
-    refine: { offsets: [0.92, 1.0, 1.087], k: 4, dur: 35 },
-    validate: { k: 3, dur: 35, abba: false },
-    breakEveryBlocks: 6,
+    sweep: { mults: START_MULTS, k: 4, dur: 35 },
+    adapt: { n: 5, k: 4, dur: 35 },
+    settle: 0.008,
+    breakEveryBlocks: 4,
   },
   medium: {
     id: 'medium',
     name: 'Orta',
-    label: '~47 dk',
-    desc: '7 sens, 5 senaryo. Önerilen denge.',
+    desc: '5 senaryo. Süre ve güven arasında önerilen denge.',
     warmup: { n: 3, dur: 45 },
-    sweep: { mults: [0.62, 0.72, 0.85, 1.0, 1.18, 1.38, 1.62], k: 5, dur: 38 },
-    refine: { offsets: [0.92, 1.0, 1.087], k: 5, dur: 35 },
-    validate: { k: 4, dur: 35, abba: false },
-    breakEveryBlocks: 5,
+    sweep: { mults: START_MULTS, k: 5, dur: 37 },
+    adapt: { n: 6, k: 5, dur: 37 },
+    settle: 0.008,
+    breakEveryBlocks: 4,
   },
   long: {
     id: 'long',
     name: 'Uzun',
-    label: '~77 dk',
-    desc: '7 sens, 7 senaryo + 5 noktalı hassas tarama + ABBA doğrulama. En yüksek güven.',
+    desc: 'Oyunun 7 senaryosunun hepsi. En dar hata payı, dinlenmiş kafayla yapılmalı.',
     warmup: { n: 4, dur: 45 },
-    sweep: { mults: [0.62, 0.72, 0.85, 1.0, 1.18, 1.38, 1.62], k: 7, dur: 40 },
-    refine: { offsets: [0.88, 0.94, 1.0, 1.064, 1.136], k: 6, dur: 36 },
-    validate: { k: 4, dur: 36, abba: true },
-    breakEveryBlocks: 4,
+    sweep: { mults: START_MULTS, k: 7, dur: 38 },
+    adapt: { n: 8, k: 7, dur: 38 },
+    settle: 0.004,
+    breakEveryBlocks: 3,
   },
 };
 
 export const RUN_OVERHEAD_SEC = 5; // geri sayım + koşu arası geçiş
 export const BLOCK_INTRO_SEC = 5;
 export const BREAK_SEC = 60;
-
-export const MULT_MIN = 0.4;
-export const MULT_MAX = 2.5;
 
 function rotate(arr, k) {
   const n = arr.length;
@@ -197,8 +192,8 @@ function rotate(arr, k) {
 }
 
 /**
- * Testin adım listesini oluşturur. Hassas tarama ve doğrulama çarpanları,
- * önceki aşamanın analizine göre test sırasında belirlenir (multRef).
+ * Testin adım listesini oluşturur. Uyarlanır blokların çarpanı test sırasında,
+ * o ana kadarki sonuçlara göre belirlenir (multRef).
  */
 export function buildPlan(gameId, lengthId, seed = Date.now()) {
   const L = LENGTHS[lengthId];
@@ -221,57 +216,23 @@ export function buildPlan(gameId, lengthId, seed = Date.now()) {
       steps.push({ type: 'break', seconds: BREAK_SEC });
       sinceBreak = 0;
     }
-    // perBlock: her blokta senaryoların bir kısmı, kayan pencereyle (hepsi eşit sayıda oynanır)
-    const scen = L.sweep.perBlock ? rotate(sweepScen, i * L.sweep.perBlock).slice(0, L.sweep.perBlock) : rotate(sweepScen, i);
+    const scen = rotate(sweepScen, i);
     steps.push({ type: 'block', phase: 'sweep', mult: m, scenarios: scen, runDur: L.sweep.dur, blockNo: blockNo++ });
     sinceBreak++;
   });
 
-  if (!L.refine) {
-    steps.push({ type: 'done' });
-    return { gameId, lengthId, seed, steps };
-  }
-  if (!L.quick) steps.push({ type: 'break', seconds: BREAK_SEC }); // hızlı testte mola yok
-  steps.push({ type: 'phase', phase: 'refine', title: 'Hassas Tarama', text: 'İlk taramada öne çıkan bölgenin etrafında daha yakın aralıklı sensler. Yine kör.' });
-  const refScen = order.slice(0, L.refine.k);
-  const refOrder = shuffle(L.refine.offsets.map((_, i) => i), rng);
-  sinceBreak = 0;
-  refOrder.forEach((idx, i) => {
+  steps.push({ type: 'phase', phase: 'adapt', title: 'Uyarlanır Tarama', text: 'Sıradaki sensi artık senin sonuçların seçiyor: her blokta en çok bilgi verecek değer denenir. Yine kör.' });
+  const adaptScen = order.slice(0, L.adapt.k);
+  for (let i = 0; i < L.adapt.n; i++) {
     if (sinceBreak >= L.breakEveryBlocks) {
       steps.push({ type: 'break', seconds: BREAK_SEC });
       sinceBreak = 0;
     }
-    steps.push({ type: 'block', phase: 'refine', multRef: { kind: 'refine', i: idx }, scenarios: rotate(refScen, i + 1), runDur: L.refine.dur, blockNo: blockNo++ });
+    steps.push({ type: 'block', phase: 'adapt', multRef: { kind: 'adapt', i }, scenarios: rotate(adaptScen, i + 1), runDur: L.adapt.dur, blockNo: blockNo++ });
     sinceBreak++;
-  });
-
-  if (!L.validate) {
-    steps.push({ type: 'done' });
-    return { gameId, lengthId, seed, steps };
   }
-  steps.push({ type: 'break', seconds: BREAK_SEC });
-  steps.push({ type: 'phase', phase: 'validate', title: 'Doğrulama', text: 'Aday sens ile karşılaştırma sensi arasında son kontrol. Sonucun tesadüf olmadığını doğrular.' });
-  const valScen = order.slice(0, L.validate.k);
-  const valSeq = L.validate.abba ? [0, 1, 1, 0] : rng() < 0.5 ? [0, 1] : [1, 0];
-  valSeq.forEach((idx, i) => {
-    steps.push({ type: 'block', phase: 'validate', multRef: { kind: 'validate', i: idx }, scenarios: rotate(valScen, i), runDur: L.validate.dur, blockNo: blockNo++ });
-  });
   steps.push({ type: 'done' });
   return { gameId, lengthId, seed, steps };
-}
-
-/** Hassas tarama çarpanları (merkez = ilk taramanın önerisi). */
-export function refineMults(lengthId, center) {
-  const L = LENGTHS[lengthId];
-  let c = clamp(center, MULT_MIN, MULT_MAX);
-  return L.refine.offsets.map((o) => clamp(c * o, MULT_MIN, MULT_MAX));
-}
-
-/** Doğrulama çiftleri: [aday, karşılaştırma]. Aday ~mevcut sens ise ±%7 karşılaştırılır. */
-export function validateMults(best) {
-  const b = clamp(best, MULT_MIN, MULT_MAX);
-  if (Math.abs(Math.log(b)) > 0.04) return [b, 1];
-  return [b * 0.93, b * 1.075];
 }
 
 /** Planın yaklaşık süresi (saniye). */
